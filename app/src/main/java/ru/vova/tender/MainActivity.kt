@@ -100,11 +100,20 @@ private fun eisUrl(keyword: String, law: String, page: Int, regionId: String, st
         params += "regions=$regionId"
         params += "regionDeleted=false"
     }
-    if ("Подача заявок" in stages) params += "af=on"
-    if ("Работа комиссии" in stages) params += "ca=on"
-    if ("Закупка завершена" in stages) params += "pc=on"
-    if ("Закупка отменена" in stages) params += "pa=on"
+    // Do not combine all mutually exclusive stage filters when all stages are requested.
+    if (stages.size < 4) {
+        if ("Подача заявок" in stages) params += "af=on"
+        if ("Работа комиссии" in stages) params += "ca=on"
+        if ("Закупка завершена" in stages) params += "pc=on"
+        if ("Закупка отменена" in stages) params += "pa=on"
+    }
     return "https://zakupki.gov.ru/epz/order/extendedsearch/results.html?" + params.joinToString("&")
+}
+
+private fun eisRssUrl(keyword: String, law: String): String {
+    val lawParam = if (law == "44-ФЗ") "fz44=on" else "fz223=on"
+    return "https://zakupki.gov.ru/epz/order/extendedsearch/rss.html?searchString=" +
+        URLEncoder.encode(keyword, "UTF-8") + "&morphology=on&pageNumber=1&" + lawParam
 }
 
 private fun fetchEisHtml(url: String): Document = Jsoup.connect(url)
@@ -448,20 +457,27 @@ private suspend fun searchEis(keyword: String, laws: List<String>, direction: St
     val all = mutableListOf<TenderItem>()
     val errors = mutableListOf<String>()
     laws.forEach { law ->
+        val beforeLaw = all.size
         try {
             for (page in 1..10) {
-                // If the live EIS form did not expose a region identifier, search without
-                // a guessed filter. The result is enriched below and region-filtered locally.
                 val batch = parseSearchResults(fetchEisHtml(eisUrl(keyword, law, page, regionId, stages)), law, direction)
                 all += batch
                 if (batch.size < 50) break
             }
-        } catch (e: Exception) { errors += law + ": " + (e.message ?: "ошибка соединения") }
+        } catch (e: Exception) {
+            errors += "$law HTML: ${e.message ?: "ошибка соединения"}"
+        }
+        // Retry through the public RSS feed if the HTML layout changed and no cards were parsed.
+        if (all.size == beforeLaw && stages.size == 4) {
+            try {
+                all += readFeed(eisRssUrl(keyword, law), law, direction)
+            } catch (e: Exception) {
+                errors += "$law RSS: ${e.message ?: "ошибка RSS"}"
+            }
+        }
     }
     if (all.isEmpty() && errors.isNotEmpty()) throw IllegalStateException(errors.joinToString("\n"))
     val unique = all.distinctBy { it.id }
-    // Detail-page enrichment was implemented but never called: customer, deadline,
-    // price and delivery-place fields therefore stayed empty in search results.
     val enriched = enrichTenders(unique.take(100))
     val combined = enriched + unique.drop(100)
     if (region != "Вся Россия" && regionId.isBlank()) {
