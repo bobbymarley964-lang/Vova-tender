@@ -87,7 +87,7 @@ private fun cleanHtml(value: String): String =
     Html.fromHtml(value, Html.FROM_HTML_MODE_LEGACY).toString()
         .replace('\u00a0', ' ')
         .replace(Regex("[ \\t]+"), " ")
-        .replace(Regex(" *\\n *"), "\\n")
+        .replace(Regex(" *\\n *"), "\n")
         .trim()
 
 private fun extractField(text: String, labels: List<String>): String {
