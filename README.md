@@ -6,9 +6,9 @@ Backend foundation for a personal procurement-monitoring Android app.
 - FastAPI backend
 - SQLite for local development (PostgreSQL-ready configuration)
 - Procurement categories: security and cleaning
-- Filters: 44-FZ / 223-FZ, region, keywords, OKPD2, price range
+- Filters: 44-FZ / 223-FZ, region, keywords and OKPD2
 - Duplicate protection by source + external procurement ID
-- EIS connector interface is deliberately disabled until the official machine-readable data recipient account and current integration specification are configured.
+- EIS connector status endpoint; live import remains disabled until the official recipient setup and current XSD are validated.
 
 ## Run locally
 ```bash
@@ -21,9 +21,11 @@ uvicorn app.main:app --reload
 Open http://127.0.0.1:8000/docs
 
 ## EIS connection
-Since 1 January 2025, machine-readable information/documents are provided through EIS delivery services rather than the old FTP server. The recipient must register and authenticate (ESIA) and use the current EIS data-format album and delivery-service instructions. Do not put ESIA credentials, certificates, or tokens in the Android app or commit them to Git.
+Since 1 January 2025, machine-readable EIS information/documents are provided through the EIS delivery services instead of the old FTP server. The official EIS information channel identifies getDocsIP for individuals and getDocsLE for legal entities. Recipients must register and authenticate through ESIA and use the current EIS data-format album and delivery-service instructions.
 
-Configure the official service only after obtaining the current EIS endpoint, access method, certificate/auth requirements and data-format specification. Until then, the API reports `not_configured`; it does not pretend to import live procurements.
+For this personal app, start with the individual recipient route (getDocsIP). Register at the EIS machine-readable data recipient area through the official EIS portal. After registration, keep the recipient token private. Never send it in chat, put it in Android, or commit it to Git.
+
+Copy `.env.example` to `.env` and set the recipient token only in the server environment. Do not enable live sync until the current official XSD and instructions have been checked. The old FTP method must not be used.
 
 ## Environment
 Copy `.env.example` to `.env`. Never commit real credentials.
