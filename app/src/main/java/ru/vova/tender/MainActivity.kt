@@ -3,6 +3,7 @@ package ru.vova.tender
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.text.Html
 import android.util.Xml
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -30,11 +31,43 @@ import java.net.URLEncoder
 private data class TenderItem(
     val id: String,
     val title: String,
+    val subject: String,
+    val customer: String,
     val link: String,
     val description: String,
     val published: String,
+    val deadline: String,
     val law: String,
     val direction: String
+)
+
+private val eisRegions = listOf(
+    "Вся Россия",
+    "Республика Адыгея", "Республика Алтай", "Республика Башкортостан", "Республика Бурятия",
+    "Республика Дагестан", "Донецкая Народная Республика", "Республика Ингушетия",
+    "Кабардино-Балкарская Республика", "Республика Калмыкия", "Карачаево-Черкесская Республика",
+    "Республика Карелия", "Республика Коми", "Республика Крым", "Луганская Народная Республика",
+    "Республика Марий Эл", "Республика Мордовия", "Республика Саха (Якутия)", "Республика Северная Осетия — Алания",
+    "Республика Татарстан", "Республика Тыва", "Удмуртская Республика", "Республика Хакасия",
+    "Чеченская Республика", "Чувашская Республика",
+    "Алтайский край", "Забайкальский край", "Камчатский край", "Краснодарский край", "Красноярский край",
+    "Пермский край", "Приморский край", "Ставропольский край", "Хабаровский край",
+    "Амурская область", "Архангельская область", "Астраханская область", "Белгородская область",
+    "Брянская область", "Владимирская область", "Волгоградская область", "Вологодская область",
+    "Воронежская область", "Запорожская область", "Ивановская область", "Иркутская область",
+    "Калининградская область", "Калужская область", "Кемеровская область — Кузбасс", "Кировская область",
+    "Костромская область", "Курганская область", "Курская область", "Ленинградская область",
+    "Липецкая область", "Магаданская область", "Московская область", "Мурманская область",
+    "Нижегородская область", "Новгородская область", "Новосибирская область", "Омская область",
+    "Оренбургская область", "Орловская область", "Пензенская область", "Псковская область",
+    "Ростовская область", "Рязанская область", "Самарская область", "Саратовская область",
+    "Сахалинская область", "Свердловская область", "Смоленская область", "Тамбовская область",
+    "Тверская область", "Томская область", "Тульская область", "Тюменская область",
+    "Ульяновская область", "Челябинская область", "Ярославская область",
+    "Москва", "Санкт-Петербург", "Севастополь",
+    "Еврейская автономная область", "Ненецкий автономный округ", "Ханты-Мансийский автономный округ — Югра",
+    "Чукотский автономный округ", "Ямало-Ненецкий автономный округ",
+    "Байконур"
 )
 
 class MainActivity : ComponentActivity() {
@@ -48,6 +81,28 @@ private fun feedUrl(keyword: String, law: String): String {
     val encoded = URLEncoder.encode(keyword, "UTF-8")
     val lawParam = if (law == "44-ФЗ") "fz44" else "fz223"
     return "https://zakupki.gov.ru/epz/order/extendedsearch/rss.html?searchString=$encoded&morphology=on&pageNumber=1&$lawParam=on"
+}
+
+private fun cleanHtml(value: String): String =
+    Html.fromHtml(value, Html.FROM_HTML_MODE_LEGACY).toString()
+        .replace('\u00a0', ' ')
+        .replace(Regex("[ \\t]+"), " ")
+        .replace(Regex(" *\\n *"), "\\n")
+        .trim()
+
+private fun extractField(text: String, labels: List<String>): String {
+    val lines = text.lines().map { it.trim() }.filter { it.isNotBlank() }
+    for (i in lines.indices) {
+        val line = lines[i]
+        val label = labels.firstOrNull { line.contains(it, ignoreCase = true) } ?: continue
+        val after = line.substringAfter(label, "").trim().trim(':', '-', ' ')
+        if (after.isNotBlank() && after.length > 2) return after
+        for (j in i + 1 until minOf(i + 4, lines.size)) {
+            val candidate = lines[j].trim()
+            if (candidate.isNotBlank() && labels.none { candidate.contains(it, true) }) return candidate
+        }
+    }
+    return ""
 }
 
 private fun readFeed(url: String, law: String, direction: String): List<TenderItem> {
@@ -85,10 +140,10 @@ private fun readFeed(url: String, law: String, direction: String): List<TenderIt
                     }
                 }
                 XmlPullParser.TEXT, XmlPullParser.CDSECT -> if (inItem) {
-                    val value = parser.text?.trim().orEmpty()
+                    val value = parser.text.orEmpty()
                     when (tag) {
                         "title" -> title += value
-                        "link" -> if (link.isBlank()) link = value
+                        "link" -> if (link.isBlank()) link = value.trim()
                         "guid", "id" -> guid += value
                         "description", "summary", "content" -> description += value
                         "pubdate", "published", "updated" -> published += value
@@ -98,9 +153,21 @@ private fun readFeed(url: String, law: String, direction: String): List<TenderIt
                     val end = parser.name.lowercase()
                     if ((end == "item" || end == "entry") && inItem) {
                         val identity = guid.ifBlank { link }.ifBlank { title }
-                        if (title.isNotBlank()) result.add(
-                            TenderItem(identity, title, link, description, published, law, direction)
-                        )
+                        if (title.isNotBlank()) {
+                            val plain = cleanHtml(description)
+                            val customer = extractField(plain, listOf("Наименование заказчика", "Заказчик"))
+                            val subject = extractField(plain, listOf("Наименование объекта закупки", "Предмет закупки", "Объект закупки"))
+                            val deadline = extractField(plain, listOf(
+                                "Дата и время окончания срока подачи заявок",
+                                "Окончание срока подачи заявок",
+                                "Дата окончания подачи заявок",
+                                "Срок окончания подачи заявок"
+                            ))
+                            result.add(TenderItem(
+                                identity, title.trim(), subject.ifBlank { title.trim() }, customer,
+                                link.trim(), plain, published.trim(), deadline, law, direction
+                            ))
+                        }
                         inItem = false
                     }
                     tag = ""
@@ -121,12 +188,12 @@ private suspend fun searchEis(keyword: String, laws: List<String>, direction: St
         val errors = mutableListOf<String>()
         laws.forEach { law ->
             try {
-                all += readFeed(feedUrl(keyword, law), if (law == "44-ФЗ") "44-FZ" else "223-FZ", direction)
+                all += readFeed(feedUrl(keyword, law), if (law == "44-ФЗ") "44-ФЗ" else "223-ФЗ", direction)
             } catch (e: Exception) {
                 errors += "$law: ${e.message ?: "ошибка соединения"}"
             }
         }
-        if (all.isEmpty() && errors.isNotEmpty()) throw IllegalStateException(errors.joinToString("\n"))
+        if (all.isEmpty() && errors.isNotEmpty()) throw IllegalStateException(errors.joinToString("\\n"))
         all.distinctBy { it.id }
     }
 
@@ -135,7 +202,8 @@ private suspend fun searchEis(keyword: String, laws: List<String>, direction: St
 private fun VovaTenderScreen(openUrl: (String) -> Unit) {
     var direction by remember { mutableStateOf("Охрана") }
     var keyword by remember { mutableStateOf("охрана") }
-    var region by remember { mutableStateOf("Вся Россия") }
+    var region by remember { mutableStateOf("Сахалинская область") }
+    var regionExpanded by remember { mutableStateOf(false) }
     var fz44 by remember { mutableStateOf(true) }
     var fz223 by remember { mutableStateOf(true) }
     var loading by remember { mutableStateOf(false) }
@@ -148,14 +216,12 @@ private fun VovaTenderScreen(openUrl: (String) -> Unit) {
     MaterialTheme(colorScheme = lightColorScheme(primary = blue, background = Color(0xFFF5F8FD), surface = Color.White)) {
         Scaffold(
             topBar = {
-                TopAppBar(
-                    title = {
-                        Column {
-                            Text("VOVA TENDER", fontWeight = FontWeight.Black, color = Color(0xFF142B50))
-                            Text("МОНИТОРИНГ ЗАКУПОК", fontSize = 10.sp, color = Color(0xFF60758F))
-                        }
+                TopAppBar(title = {
+                    Column {
+                        Text("VOVA TENDER", fontWeight = FontWeight.Black, color = Color(0xFF142B50))
+                        Text("МОНИТОРИНГ ЗАКУПОК", fontSize = 10.sp, color = Color(0xFF60758F))
                     }
-                )
+                })
             }
         ) { padding ->
             Column(
@@ -177,77 +243,78 @@ private fun VovaTenderScreen(openUrl: (String) -> Unit) {
                     }
                 }
                 OutlinedTextField(
-                    value = keyword,
-                    onValueChange = { keyword = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text("Ключевые слова") },
-                    singleLine = true
+                    value = keyword, onValueChange = { keyword = it },
+                    modifier = Modifier.fillMaxWidth(), label = { Text("Ключевые слова") }, singleLine = true
                 )
-                OutlinedTextField(
-                    value = region,
-                    onValueChange = { region = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text("Регион (фильтр в результатах)") },
-                    singleLine = true
-                )
+                ExposedDropdownMenuBox(
+                    expanded = regionExpanded,
+                    onExpandedChange = { regionExpanded = !regionExpanded }
+                ) {
+                    OutlinedTextField(
+                        value = region,
+                        onValueChange = {},
+                        readOnly = true,
+                        modifier = Modifier.menuAnchor().fillMaxWidth(),
+                        label = { Text("Регион") },
+                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = regionExpanded) },
+                        singleLine = true
+                    )
+                    ExposedDropdownMenu(
+                        expanded = regionExpanded,
+                        onDismissRequest = { regionExpanded = false }
+                    ) {
+                        eisRegions.forEach { option ->
+                            DropdownMenuItem(
+                                text = { Text(option) },
+                                onClick = { region = option; regionExpanded = false }
+                            )
+                        }
+                    }
+                }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(18.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(checked = fz44, onCheckedChange = { fz44 = it })
-                        Text("44-ФЗ")
+                        Checkbox(checked = fz44, onCheckedChange = { fz44 = it }); Text("44-ФЗ")
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(checked = fz223, onCheckedChange = { fz223 = it })
-                        Text("223-ФЗ")
+                        Checkbox(checked = fz223, onCheckedChange = { fz223 = it }); Text("223-ФЗ")
                     }
                 }
                 Button(
                     onClick = {
-                        if (keyword.isBlank()) {
-                            error = "Введи ключевые слова для поиска"
-                        } else {
-                            loading = true
-                            error = ""
-                            status = "Подключаюсь к ЕИС и загружаю результаты…"
+                        if (keyword.isBlank()) error = "Введи ключевые слова для поиска"
+                        else {
+                            loading = true; error = ""; status = "Подключаюсь к ЕИС и загружаю результаты…"
                             scope.launch {
                                 try {
-                                    val laws = buildList {
-                                        if (fz44) add("44-ФЗ")
-                                        if (fz223) add("223-ФЗ")
-                                    }
+                                    val laws = buildList { if (fz44) add("44-ФЗ"); if (fz223) add("223-ФЗ") }
                                     val found = searchEis(keyword.trim(), laws, direction)
-                                    items = if (region.isBlank() || region.equals("Вся Россия", true)) found
-                                    else found.filter { (it.title + " " + it.description).contains(region, true) }
-                                    status = "Получено записей: ${found.size}. Показано: ${items.size}. Источник: публичный RSS ЕИС."
+                                    items = if (region == "Вся Россия") found else found.filter {
+                                        (it.title + " " + it.subject + " " + it.customer + " " + it.description)
+                                            .contains(region, ignoreCase = true)
+                                    }
+                                    status = "Получено записей: ${found.size}. Показано: ${items.size}. Источник: публичный RSS ЕИС. Региональный отбор — по тексту доступных полей."
                                     if (items.isEmpty()) status += " Попробуй изменить запрос или регион."
                                 } catch (e: Exception) {
-                                    error = e.message ?: "Не удалось выполнить поиск"
-                                    status = "Поиск не завершён."
-                                } finally {
-                                    loading = false
-                                }
+                                    error = e.message ?: "Не удалось выполнить поиск"; status = "Поиск не завершён."
+                                } finally { loading = false }
                             }
                         }
                     },
                     modifier = Modifier.fillMaxWidth().height(52.dp),
-                    enabled = !loading,
-                    shape = RoundedCornerShape(14.dp)
+                    enabled = !loading, shape = RoundedCornerShape(14.dp)
                 ) {
                     if (loading) {
                         CircularProgressIndicator(Modifier.size(20.dp), color = Color.White, strokeWidth = 2.dp)
-                        Spacer(Modifier.width(10.dp))
-                        Text("Ищу в ЕИС…")
+                        Spacer(Modifier.width(10.dp)); Text("Ищу в ЕИС…")
                     } else Text("НАЙТИ ЗАКУПКИ", fontWeight = FontWeight.Bold)
                 }
                 Text(status, style = MaterialTheme.typography.bodySmall, color = Color(0xFF526783))
-                if (error.isNotBlank()) {
-                    Card(colors = CardDefaults.cardColors(containerColor = Color(0xFFFFEEEE))) {
-                        Text(error, Modifier.padding(12.dp), color = Color(0xFF9C2525))
-                    }
+                if (error.isNotBlank()) Card(colors = CardDefaults.cardColors(containerColor = Color(0xFFFFEEEE))) {
+                    Text(error, Modifier.padding(12.dp), color = Color(0xFF9C2525))
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Результаты", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                    Spacer(Modifier.weight(1f))
-                    Text("${items.size}", color = blue, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.weight(1f)); Text("${items.size}", color = blue, fontWeight = FontWeight.Bold)
                 }
                 if (items.isEmpty() && !loading) {
                     Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Color.White)) {
@@ -258,8 +325,7 @@ private fun VovaTenderScreen(openUrl: (String) -> Unit) {
                     }
                 }
                 LazyColumn(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp),
                     contentPadding = PaddingValues(bottom = 20.dp)
                 ) {
                     items(items, key = { it.id }) { tender ->
@@ -269,9 +335,11 @@ private fun VovaTenderScreen(openUrl: (String) -> Unit) {
                                     SuggestionChip(onClick = {}, label = { Text(tender.law) })
                                     Text(tender.direction, color = blue, style = MaterialTheme.typography.labelMedium)
                                 }
-                                Text(tender.title, fontWeight = FontWeight.SemiBold)
-                                if (tender.published.isNotBlank()) Text("Опубликовано: ${tender.published}", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
-                                if (tender.description.isNotBlank()) Text(tender.description.take(420), style = MaterialTheme.typography.bodySmall, color = Color(0xFF526783))
+                                Text(tender.subject, fontWeight = FontWeight.SemiBold)
+                                if (tender.customer.isNotBlank()) Text("Заказчик: ${tender.customer}", style = MaterialTheme.typography.bodyMedium)
+                                else Text("Заказчик: нет данных в RSS", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+                                Text("Дата публикации: ${tender.published.ifBlank { "нет данных" }}", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+                                Text("Окончание подачи: ${tender.deadline.ifBlank { "нет данных в RSS" }}", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
                                 if (tender.link.isNotBlank()) TextButton(onClick = { openUrl(tender.link) }) { Text("Открыть закупку в ЕИС") }
                             }
                         }
