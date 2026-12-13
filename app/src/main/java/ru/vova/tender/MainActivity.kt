@@ -271,13 +271,13 @@ private fun parseLabeledHtml(doc: Document, item: TenderItem): TenderItem {
     val text = doc.body().wholeText().replace('\u00a0', ' ')
     fun fromText(labels: List<String>): String {
         val lines = text.lines().map { it.trim() }.filter { it.isNotBlank() }
-        val otherLabel = Regex("^(?:заказчик|наименование заказчика|объект закупки|предмет договора|начальная цена|дата размещения|дата публикации|окончание подачи заявок|дата и время окончания срока подачи заявок|место поставки|место оказания услуг)\\s*[:：]?$", RegexOption.IGNORE_CASE)
+        val otherLabel = Regex("^(?:заказчик|наименование заказчика|объект закупки|предмет договора|начальная цена(?:\\s+(?:контракта|договора))?|дата размещения|дата публикации|окончание подачи заявок|дата и время окончания срока подачи заявок|место поставки|место оказания услуг)\\s*[:：]", RegexOption.IGNORE_CASE)
         for (i in lines.indices) {
             val line = lines[i]
             val label = labels.firstOrNull { line.equals(it, true) || line.startsWith(it, true) } ?: continue
             val inline = line.removePrefix(label).trim().trim(':', '—', '-')
-            if (inline.isNotBlank() && inline.length > 2) return inline
-            if (i + 1 < lines.size && lines[i + 1].length > 2 && !otherLabel.matches(lines[i + 1])) return lines[i + 1]
+            if (inline.isNotBlank() && inline.length > 2 && !otherLabel.containsMatchIn(inline)) return inline
+            if (i + 1 < lines.size && lines[i + 1].length > 2 && !otherLabel.containsMatchIn(lines[i + 1])) return lines[i + 1]
         }
         return ""
     }
