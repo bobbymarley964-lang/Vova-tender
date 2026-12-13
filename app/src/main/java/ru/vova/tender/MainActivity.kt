@@ -218,12 +218,12 @@ private fun parseNoticeXml(xml: String, item: TenderItem): TenderItem {
                             it.contains("organizationinfo") || it == "purchaseparticipant"
                     }
                     when {
-                        tag in setOf("fullname", "name", "organizationname") &&
+                        tag in setOf("fullname", "name", "organizationname", "orgname", "shortname", "shortorganizationname") &&
                             customerContext && customer.isBlank() &&
                             parentPath.none { it == "etp" || it == "kladr" } -> customer = value
                         tag in setOf("purchaseobjectinfo", "purchaseobjectname", "objectinfo") && subject.isBlank() -> subject = value
                         tag in setOf("enddate", "applicationenddate", "applicationenddatetime",
-                            "enddatetime", "bidenddate", "collectingenddate", "deadline") && deadline.isBlank() -> deadline = value
+                            "enddatetime", "bidenddate", "bidenddatetime", "submissionenddate", "deadlinedate", "collectingenddate", "deadline") && deadline.isBlank() -> deadline = value
                         tag in setOf("publishdtineis", "docpublishdate", "publishdate") && published.isBlank() -> published = value
                         tag in setOf("maxprice", "maxpricevalue") && price.isBlank() -> price = value
                         tag == "purchasenumber" && purchaseNumber.isBlank() -> purchaseNumber = value
@@ -271,25 +271,26 @@ private fun parseLabeledHtml(doc: Document, item: TenderItem): TenderItem {
     val text = doc.body().wholeText().replace('\u00a0', ' ')
     fun fromText(labels: List<String>): String {
         val lines = text.lines().map { it.trim() }.filter { it.isNotBlank() }
+        val otherLabel = Regex("^(?:заказчик|наименование заказчика|объект закупки|предмет договора|начальная цена|дата размещения|дата публикации|окончание подачи заявок|дата и время окончания срока подачи заявок|место поставки|место оказания услуг)\\s*[:：]?$", RegexOption.IGNORE_CASE)
         for (i in lines.indices) {
             val line = lines[i]
-            val label = labels.firstOrNull { line.startsWith(it, true) } ?: continue
-            val inline = line.substringAfter(label).trim().trim(':', '—', '-')
+            val label = labels.firstOrNull { line.equals(it, true) || line.startsWith(it, true) } ?: continue
+            val inline = line.removePrefix(label).trim().trim(':', '—', '-')
             if (inline.isNotBlank() && inline.length > 2) return inline
-            if (i + 1 < lines.size && lines[i + 1].length > 2) return lines[i + 1]
+            if (i + 1 < lines.size && lines[i + 1].length > 2 && !otherLabel.matches(lines[i + 1])) return lines[i + 1]
         }
         return ""
     }
     val customer = fromRows(listOf("Заказчик", "Наименование заказчика", "Полное наименование заказчика"))
-        .ifBlank { fromText(listOf("Заказчик:", "Наименование заказчика:", "Полное наименование заказчика:")) }
+        .ifBlank { fromText(listOf("Заказчик", "Наименование заказчика", "Полное наименование заказчика")) }
     val subject = fromRows(listOf("Объект закупки", "Наименование объекта закупки", "Предмет договора"))
-        .ifBlank { fromText(listOf("Объект закупки:", "Наименование объекта закупки:", "Предмет договора:")) }
+        .ifBlank { fromText(listOf("Объект закупки", "Наименование объекта закупки", "Предмет договора")) }
     val deadline = fromRows(listOf("Окончание подачи заявок", "Дата и время окончания срока подачи заявок", "Дата окончания подачи заявок"))
-        .ifBlank { fromText(listOf("Окончание подачи заявок:", "Дата и время окончания срока подачи заявок:", "Дата окончания подачи заявок:")) }
+        .ifBlank { fromText(listOf("Окончание подачи заявок", "Дата и время окончания срока подачи заявок", "Дата окончания подачи заявок")) }
     val published = fromRows(listOf("Дата размещения", "Дата публикации"))
-        .ifBlank { fromText(listOf("Дата размещения:", "Дата публикации:")) }
+        .ifBlank { fromText(listOf("Дата размещения", "Дата публикации")) }
     val price = fromRows(listOf("Начальная цена", "Начальная (максимальная) цена договора", "НМЦД"))
-        .ifBlank { fromText(listOf("Начальная цена:", "Начальная (максимальная) цена договора:", "НМЦД:")) }
+        .ifBlank { fromText(listOf("Начальная цена", "Начальная (максимальная) цена договора", "НМЦД")) }
     val allText = doc.body().text()
     val region = extractRegion(allText)
     return item.copy(
