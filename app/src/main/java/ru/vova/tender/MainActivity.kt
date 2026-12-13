@@ -26,6 +26,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.jsoup.Jsoup
+import org.jsoup.nodes.Document
 import org.xmlpull.v1.XmlPullParser
 import java.net.HttpURLConnection
 import java.net.URL
@@ -195,59 +196,43 @@ private fun parseNoticeXml(xml: String, item: TenderItem): TenderItem {
     val parser = Xml.newPullParser()
     parser.setInput(xml.reader())
     var event = parser.eventType
-    var tag = ""
-    var inCustomer = false
-    var inOrganizationInfo = false
-    var inResponsibleOrg = false
-    var inEtp = false
-    var inKladr = false
+    val path = mutableListOf<String>()
     var customer = ""
     var subject = ""
     var deadline = ""
     var published = ""
     var price = ""
     var platform = ""
-    var placeFullName = ""
-    var deliveryPlace = ""
+    var place = ""
     var purchaseNumber = ""
     while (event != XmlPullParser.END_DOCUMENT) {
         when (event) {
-            XmlPullParser.START_TAG -> {
-                tag = parser.name.substringAfter(':').lowercase()
-                when (tag) {
-                    "customer" -> inCustomer = true
-                    "organizationinfo" -> if (inCustomer) inOrganizationInfo = true
-                    "responsibleorg", "responsibleorganization" -> inResponsibleOrg = true
-                    "etp" -> inEtp = true
-                    "kladr" -> inKladr = true
-                }
-            }
+            XmlPullParser.START_TAG -> path.add(parser.name.substringAfter(':').lowercase())
             XmlPullParser.TEXT, XmlPullParser.CDSECT -> {
                 val value = parser.text.orEmpty().trim()
-                if (value.isNotBlank()) when (tag) {
-                    "name", "fullname" -> {
-                        if ((inOrganizationInfo || inResponsibleOrg || inCustomer) && customer.isBlank()) customer = value
-                        if (inEtp && platform.isBlank()) platform = value
-                        if (inKladr && placeFullName.isBlank()) placeFullName = value
+                val tag = path.lastOrNull().orEmpty()
+                if (value.isNotBlank()) {
+                    val parentPath = path.dropLast(1)
+                    val customerContext = parentPath.any {
+                        it.contains("customer") || it.contains("responsible") ||
+                            it.contains("organizationinfo") || it == "purchaseparticipant"
                     }
-                    "purchaseobjectinfo" -> if (subject.isBlank()) subject = value
-                    "enddate", "applicationenddate", "deadline" -> if (deadline.isBlank()) deadline = value
-                    "docpublishdate", "publishdate" -> if (published.isBlank()) published = value
-                    "maxprice" -> if (price.isBlank()) price = value
-                    "purchasenumber" -> if (purchaseNumber.isBlank()) purchaseNumber = value
-                    "deliveryplace" -> if (deliveryPlace.isBlank()) deliveryPlace = value
+                    when {
+                        tag in setOf("fullname", "name", "organizationname") &&
+                            customerContext && customer.isBlank() &&
+                            parentPath.none { it == "etp" || it == "kladr" } -> customer = value
+                        tag in setOf("purchaseobjectinfo", "purchaseobjectname", "objectinfo") && subject.isBlank() -> subject = value
+                        tag in setOf("enddate", "applicationenddate", "applicationenddatetime",
+                            "enddatetime", "bidenddate", "collectingenddate", "deadline") && deadline.isBlank() -> deadline = value
+                        tag in setOf("publishdtineis", "docpublishdate", "publishdate") && published.isBlank() -> published = value
+                        tag in setOf("maxprice", "maxpricevalue") && price.isBlank() -> price = value
+                        tag == "purchasenumber" && purchaseNumber.isBlank() -> purchaseNumber = value
+                        tag in setOf("deliveryplace", "deliveryplaceinfo", "placeofdelivery") && place.isBlank() -> place = value
+                        tag in setOf("name", "fullname") && parentPath.any { it == "etp" } && platform.isBlank() -> platform = value
+                    }
                 }
             }
-            XmlPullParser.END_TAG -> {
-                when (parser.name.substringAfter(':').lowercase()) {
-                    "customer" -> inCustomer = false
-                    "organizationinfo" -> inOrganizationInfo = false
-                    "responsibleorg", "responsibleorganization" -> inResponsibleOrg = false
-                    "etp" -> inEtp = false
-                    "kladr" -> inKladr = false
-                }
-                tag = ""
-            }
+            XmlPullParser.END_TAG -> if (path.isNotEmpty()) path.removeAt(path.lastIndex)
         }
         event = parser.next()
     }
@@ -261,8 +246,61 @@ private fun parseNoticeXml(xml: String, item: TenderItem): TenderItem {
         published = published.ifBlank { item.published },
         price = price.ifBlank { item.price },
         platform = platform.ifBlank { item.platform },
-        address = listOf(placeFullName, deliveryPlace).filter { it.isNotBlank() }.distinct().joinToString(" — ").ifBlank { item.address },
+        address = place.ifBlank { item.address },
+        region = item.region.ifBlank { extractRegion(place) },
         procurementNumber = number
+    )
+}
+
+private fun extractRegion(text: String): String {
+    val normalized = text.lowercase()
+    return eisRegions.firstOrNull { it != "Вся Россия" && normalized.contains(it.lowercase()) }.orEmpty()
+}
+
+private fun parseLabeledHtml(doc: Document, item: TenderItem): TenderItem {
+    fun fromRows(labels: List<String>): String {
+        for (row in doc.select("tr")) {
+            val cells = row.select("th,td")
+            if (cells.size >= 2 && labels.any { cells.first()?.text()?.contains(it, true) == true }) {
+                val value = cells.drop(1).joinToString(" ") { it.text().trim() }.trim()
+                if (value.isNotBlank()) return value
+            }
+        }
+        return ""
+    }
+    val text = doc.body().wholeText().replace('\u00a0', ' ')
+    fun fromText(labels: List<String>): String {
+        val lines = text.lines().map { it.trim() }.filter { it.isNotBlank() }
+        for (i in lines.indices) {
+            val line = lines[i]
+            val label = labels.firstOrNull { line.startsWith(it, true) } ?: continue
+            val inline = line.substringAfter(label).trim().trim(':', '—', '-')
+            if (inline.isNotBlank() && inline.length > 2) return inline
+            if (i + 1 < lines.size && lines[i + 1].length > 2) return lines[i + 1]
+        }
+        return ""
+    }
+    val customer = fromRows(listOf("Заказчик", "Наименование заказчика", "Полное наименование заказчика"))
+        .ifBlank { fromText(listOf("Заказчик:", "Наименование заказчика:", "Полное наименование заказчика:")) }
+    val subject = fromRows(listOf("Объект закупки", "Наименование объекта закупки", "Предмет договора"))
+        .ifBlank { fromText(listOf("Объект закупки:", "Наименование объекта закупки:", "Предмет договора:")) }
+    val deadline = fromRows(listOf("Окончание подачи заявок", "Дата и время окончания срока подачи заявок", "Дата окончания подачи заявок"))
+        .ifBlank { fromText(listOf("Окончание подачи заявок:", "Дата и время окончания срока подачи заявок:", "Дата окончания подачи заявок:")) }
+    val published = fromRows(listOf("Дата размещения", "Дата публикации"))
+        .ifBlank { fromText(listOf("Дата размещения:", "Дата публикации:")) }
+    val price = fromRows(listOf("Начальная цена", "Начальная (максимальная) цена договора", "НМЦД"))
+        .ifBlank { fromText(listOf("Начальная цена:", "Начальная (максимальная) цена договора:", "НМЦД:")) }
+    val allText = doc.body().text()
+    val region = extractRegion(allText)
+    return item.copy(
+        customer = customer.ifBlank { item.customer },
+        subject = subject.ifBlank { item.subject.ifBlank { item.title } },
+        deadline = deadline.ifBlank { item.deadline },
+        published = published.ifBlank { item.published },
+        price = price.ifBlank { item.price },
+        region = region.ifBlank { item.region },
+        address = fromRows(listOf("Место поставки", "Место оказания услуг", "Место выполнения работ"))
+            .ifBlank { item.address }
     )
 }
 
