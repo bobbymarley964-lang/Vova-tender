@@ -219,7 +219,10 @@ private fun parseNoticeXml(xml: String, item: TenderItem): TenderItem {
                 val value = parser.text.orEmpty().trim()
                 if (value.isNotBlank()) {
                     when (tag) {
-                        "fullName" -> if (inResponsibleOrg && customer.isBlank()) customer = value
+                        "fullName" -> {
+                            if (inResponsibleOrg && customer.isBlank()) customer = value
+                            if (inKladr && placeFullName.isBlank()) placeFullName = value
+                        }
                         "purchaseObjectInfo" -> if (subject.isBlank()) subject = value
                         "endDate" -> if (deadline.isBlank()) deadline = value
                         "docPublishDate" -> if (published.isBlank()) published = value
@@ -227,7 +230,6 @@ private fun parseNoticeXml(xml: String, item: TenderItem): TenderItem {
                         "purchaseNumber" -> if (purchaseNumber.isBlank()) purchaseNumber = value
                         "deliveryPlace" -> if (deliveryPlace.isBlank()) deliveryPlace = value
                         "name" -> if (inEtp && platform.isBlank()) platform = value
-                        "fullName" -> if (inKladr && placeFullName.isBlank()) placeFullName = value
                     }
                 }
             }
@@ -325,6 +327,7 @@ private fun VovaTenderScreen(openUrl: (String) -> Unit) {
     var keyword by remember { mutableStateOf("охрана") }
     var region by remember { mutableStateOf("Сахалинская область") }
     var regionExpanded by remember { mutableStateOf(false) }
+    var selectedStages by remember { mutableStateOf(setOf("Приём заявок", "Работа комиссии", "Завершённые")) }
     var fz44 by remember { mutableStateOf(true) }
     var fz223 by remember { mutableStateOf(true) }
     var loading by remember { mutableStateOf(false) }
@@ -400,6 +403,17 @@ private fun VovaTenderScreen(openUrl: (String) -> Unit) {
                         Checkbox(checked = fz223, onCheckedChange = { fz223 = it }); Text("223-ФЗ")
                     }
                 }
+                Text("Этап закупки", fontWeight = FontWeight.SemiBold)
+                Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
+                    listOf("Приём заявок", "Работа комиссии", "Завершённые").forEach { stage ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(checked = stage in selectedStages, onCheckedChange = { checked ->
+                                selectedStages = if (checked) selectedStages + stage else selectedStages - stage
+                            })
+                            Text(stage)
+                        }
+                    }
+                }
                 Button(
                     onClick = {
                         if (keyword.isBlank()) error = "Введи ключевые слова для поиска"
@@ -412,12 +426,13 @@ private fun VovaTenderScreen(openUrl: (String) -> Unit) {
                                     items = found
                                     status = "Найдено в RSS: ${found.size}. Загружаю подробности карточек ЕИС…"
                                     val detailed = enrichTenders(found)
-                                    items = if (region == "Вся Россия") detailed else detailed.filter {
+                                    val byRegion = if (region == "Вся Россия") detailed else detailed.filter {
                                         it.region.equals(region, ignoreCase = true) ||
                                             it.address.contains(region, ignoreCase = true) ||
                                             (it.region.isBlank() && (it.title + " " + it.description).contains(region, true))
                                     }
-                                    status = "Найдено в RSS: ${found.size}. Подробности загружены для ${minOf(found.size, 40)} закупок. Показано: ${items.size}. Источник: публичные карточки ЕИС."
+                                    items = if (selectedStages.size == 3) byRegion else byRegion.filter { it.stage in selectedStages }
+                                    status = "Получено из RSS: ${found.size}. Структурированные карточки проверены: ${minOf(found.size, 100)}. Этап распознан у ${detailed.count { it.stage.isNotBlank() }}. Показано: ${items.size}."
                                     if (items.isEmpty()) status += " Попробуй изменить запрос или регион."
                                 } catch (e: Exception) {
                                     error = e.message ?: "Не удалось выполнить поиск"; status = "Поиск не завершён."
@@ -469,6 +484,7 @@ private fun VovaTenderScreen(openUrl: (String) -> Unit) {
                                 Text("Опубликовано: ${tender.published.ifBlank { "нет данных" }}", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
                                 Text("Подача заявок до: ${tender.deadline.ifBlank { "нет данных в карточке" }}", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
                                 if (tender.platform.isNotBlank()) Text("Площадка: ${tender.platform}", style = MaterialTheme.typography.bodySmall)
+                                if (tender.stage.isNotBlank()) Text("Этап: ${tender.stage}", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
                                 if (tender.procurementNumber.isNotBlank()) Text("№ извещения: ${tender.procurementNumber}", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
                                 if (tender.link.isNotBlank()) TextButton(onClick = { openUrl(tender.link) }) { Text("Открыть закупку в ЕИС") }
                             }
