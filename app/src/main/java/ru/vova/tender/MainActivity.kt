@@ -88,32 +88,46 @@ class MainActivity : ComponentActivity() {
 }
 
 private fun eisUrl(keyword: String, law: String, page: Int, regionId: String, stages: Set<String>): String {
-    val params = mutableListOf("searchString=" + URLEncoder.encode(keyword, "UTF-8"), "morphology=on", "pageNumber=$page", "sortDirection=false", "recordsPerPage=_50", "showLotsInfoHidden=false", "sortBy=UPDATE_DATE", if (law == "44-ФЗ") "fz44=on" else "fz223=on", "currencyIdGeneral=-1")
-    if (regionId.isNotBlank()) { params += "regions=$regionId"; params += "region_regions_$regionId=region_regions_$regionId" }
+    val params = mutableListOf(
+        "searchString=" + URLEncoder.encode(keyword, "UTF-8"),
+        "morphology=on", "pageNumber=$page", "sortDirection=false",
+        "recordsPerPage=_50", "showLotsInfoHidden=false", "sortBy=UPDATE_DATE",
+        if (law == "44-ФЗ") "fz44=on" else "fz223=on", "currencyIdGeneral=-1"
+    )
+    // EIS extended search expects a checkbox parameter, not regions=<id>.
+    if (regionId.isNotBlank()) {
+        params += "region_regions_$regionId=region_regions_$regionId"
+        params += "regionDeleted=false"
+    }
     if ("Подача заявок" in stages) params += "af=on"
     if ("Работа комиссии" in stages) params += "ca=on"
     if ("Закупка завершена" in stages) params += "pc=on"
     if ("Закупка отменена" in stages) params += "pa=on"
     return "https://zakupki.gov.ru/epz/order/extendedsearch/results.html?" + params.joinToString("&")
 }
+
 private fun fetchEisHtml(url: String): Document = Jsoup.connect(url)
     .userAgent("Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/130 Mobile Safari/537.36")
     .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8").timeout(25000).get()
 private fun resolveRegionId(region: String): String {
     if (region.isBlank() || region == "Вся Россия") return ""
+    // EIS checkbox IDs use the subject's numeric region code. Keep a known fallback
+    // for Sakhalin because EIS may omit the checkbox from its initial HTML response.
+    val known = mapOf("Сахалинская область" to "65")
     return try {
         val form = fetchEisHtml("https://zakupki.gov.ru/epz/order/extendedsearch/search.html")
-        val option = form.select("select[name=regions] option").firstOrNull { it.text().trim().equals(region, true) }
-        if (option != null) option.attr("value").trim() else {
-            val input = form.select("input[name^=region_regions_]").firstOrNull { element ->
-                val id = element.id()
-                val label = (if (id.isNotBlank()) form.selectFirst("label[for=$id]")?.text().orEmpty() else "") +
-                    " " + element.parent()?.text().orEmpty() + " " + element.parent()?.parent()?.text().orEmpty()
-                label.contains(region, true)
-            }
-            Regex("region_regions_(\\d+)").find(input?.attr("name").orEmpty())?.groupValues?.getOrNull(1).orEmpty()
+        val normalized = region.trim().replace(Regex("\\s+"), " ")
+        val input = form.select("input[name^=region_regions_]").firstOrNull { element ->
+            val id = element.id()
+            val label = (if (id.isNotBlank()) form.selectFirst("label[for=$id]")?.text().orEmpty() else "") +
+                " " + element.parent()?.text().orEmpty() + " " + element.parent()?.parent()?.text().orEmpty()
+            label.trim().replace(Regex("\\s+"), " ").equals(normalized, true)
         }
-    } catch (_: Exception) { "" }
+        Regex("region_regions_(\\d+)").find(input?.attr("name").orEmpty())?.groupValues?.getOrNull(1)
+            ?: known[normalized].orEmpty()
+    } catch (_: Exception) {
+        known[region.trim()].orEmpty()
+    }
 }
 
 private fun parseSearchResults(doc: Document, law: String, direction: String): List<TenderItem> =
