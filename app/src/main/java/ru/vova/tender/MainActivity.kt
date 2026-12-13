@@ -102,7 +102,7 @@ private fun cleanHtml(value: String): String =
 
 private fun extractField(text: String, labels: List<String>): String {
     val lines = text.lines().map { it.trim() }.filter { it.isNotBlank() }
-    val nextField = Regex("^(?:Начальная цена|Цена контракта|Валюта|Размещено|Дата публикации|Окончание|Срок подачи|Подача заявок|Номер извещения|Способ закупки|Электронная площадка|Место поставки|Наименование объекта закупки|Объект закупки)\\s*[:：]", RegexOption.IGNORE_CASE)
+    val nextField = Regex("^(?:Начальная цена(?:\\s+(?:контракта|договора))?|Цена контракта|Валюта|Размещено|Дата публикации|Окончание|Срок подачи|Подача заявок|Номер извещения|Способ закупки|Электронная площадка|Место поставки|Наименование объекта закупки|Объект закупки)\\s*[:：]", RegexOption.IGNORE_CASE)
     for (i in lines.indices) {
         val line = lines[i]
         val label = labels.firstOrNull { line.contains(it, ignoreCase = true) } ?: continue
@@ -166,7 +166,7 @@ private fun readFeed(url: String, law: String, direction: String): List<TenderIt
                         val identity = guid.ifBlank { link }.ifBlank { title }
                         if (title.isNotBlank()) {
                             val plain = cleanHtml(description)
-                            val customer = extractField(plain, listOf("Наименование заказчика", "Заказчик"))
+                            val customer = ""
                             val subject = extractField(plain, listOf("Наименование объекта закупки", "Предмет закупки", "Объект закупки"))
                             val deadline = extractField(plain, listOf(
                                 "Дата и время окончания срока подачи заявок",
@@ -372,7 +372,7 @@ private fun detectStage(text: String): String = when {
 }
 
 private suspend fun enrichTenders(items: List<TenderItem>): List<TenderItem> = withContext(Dispatchers.IO) {
-    items.chunked(10).flatMap { batch ->
+    items.chunked(20).flatMap { batch ->
         batch.map { item -> async { fetchNoticeXml(item) } }.awaitAll()
     }
 }
@@ -510,13 +510,13 @@ private fun VovaTenderScreen(openUrl: (String) -> Unit) {
                                         it.region.equals(region, ignoreCase = true) ||
                                             it.address.contains(region, ignoreCase = true) ||
                                             (it.region.isBlank() && (it.title + " " + it.description).contains(region, true))
-                                    }).take(100)
+                                    })
                                     items = if (selectedStages.size == 4) byRegion else byRegion.filter {
                                         it.stage in selectedStages || it.stage.isBlank()
                                     }
                                     val recognizedStages = detailed.count { it.stage.isNotBlank() }
                                     val unknownStages = items.count { it.stage.isBlank() }
-                                    status = "Найдено в RSS: ${found.size}. Подробные карточки загружены для первых ${minOf(found.size, 100)}. Этап определён у ${recognizedStages}; без определённого этапа оставлено в выдаче: ${unknownStages}. Показано: ${items.size}."
+                                    status = "Найдено в RSS: ${found.size}. Подробные карточки обработаны: ${detailed.size}. Этап определён у ${recognizedStages}; без определённого этапа оставлено в выдаче: ${unknownStages}. Показано: ${items.size}."
                                     if (items.isEmpty()) status += " Попробуй изменить запрос или регион."
                                 } catch (e: Exception) {
                                     error = e.message ?: "Не удалось выполнить поиск"; status = "Поиск не завершён."
