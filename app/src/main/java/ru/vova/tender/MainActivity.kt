@@ -457,7 +457,8 @@ private suspend fun searchEis(keyword: String, laws: List<String>, direction: St
     val all = mutableListOf<TenderItem>()
     val errors = mutableListOf<String>()
     laws.forEach { law ->
-        val beforeLaw = all.size
+        // HTML search can return a partial page. Keep all parsed cards, then
+        // independently merge the public RSS feed instead of using it only on zero.
         try {
             for (page in 1..10) {
                 val batch = parseSearchResults(fetchEisHtml(eisUrl(keyword, law, page, regionId, stages)), law, direction)
@@ -467,23 +468,24 @@ private suspend fun searchEis(keyword: String, laws: List<String>, direction: St
         } catch (e: Exception) {
             errors += "$law HTML: ${e.message ?: "ошибка соединения"}"
         }
-        // Retry through the public RSS feed if the HTML layout changed and no cards were parsed.
-        if (all.size == beforeLaw && stages.size == 4) {
-            try {
-                all += readFeed(eisRssUrl(keyword, law), law, direction)
-            } catch (e: Exception) {
-                errors += "$law RSS: ${e.message ?: "ошибка RSS"}"
-            }
+        try {
+            all += readFeed(eisRssUrl(keyword, law), law, direction)
+        } catch (e: Exception) {
+            errors += "$law RSS: ${e.message ?: "ошибка RSS"}"
         }
     }
     if (all.isEmpty() && errors.isNotEmpty()) throw IllegalStateException(errors.joinToString("\n"))
     val unique = all.distinctBy { it.id }
     val enriched = enrichTenders(unique.take(100))
     val combined = enriched + unique.drop(100)
+    // If EIS did not expose a region identifier, do not silently discard
+    // notices whose region is not yet parsed from the public card.
     if (region != "Вся Россия" && regionId.isBlank()) {
         val needle = region.trim().lowercase()
         return@withContext combined.filter {
-            it.region.lowercase().contains(needle) || it.address.lowercase().contains(needle) ||
+            val knownRegion = it.region.isNotBlank() || it.address.isNotBlank()
+            !knownRegion || it.region.lowercase().contains(needle) ||
+                it.address.lowercase().contains(needle) ||
                 it.description.lowercase().contains(needle)
         }
     }
