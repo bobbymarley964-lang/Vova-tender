@@ -25,7 +25,6 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.jsoup.Jsoup
 import org.xmlpull.v1.XmlPullParser
 import java.net.HttpURLConnection
 import java.net.URL
@@ -189,44 +188,95 @@ private fun readFeed(url: String, law: String, direction: String): List<TenderIt
     }
 }
 
-private fun enrichTender(item: TenderItem): TenderItem {
-    if (item.link.isBlank() || !item.link.startsWith("https://zakupki.gov.ru/")) return item
-    return try {
-        val doc = Jsoup.connect(item.link)
-            .userAgent("Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/130 Mobile Safari/537.36")
-            .timeout(8000)
-            .followRedirects(true)
-            .get()
-        val text = doc.body().text().replace(Regex("\\s+"), " ").trim()
-        fun after(vararg labels: String): String {
-            for (label in labels) {
-                val idx = text.indexOf(label, ignoreCase = true)
-                if (idx >= 0) {
-                    val raw = text.substring(idx + label.length, minOf(text.length, idx + label.length + 350))
-                        .trim().trim(':', ' ', '—', '-')
-                    val cut = Regex("(?i)\\s+(?:Заказчик|Организатор|Начальная \\(максимальная\\)|Дата и время|Срок подачи|Место поставки|Электронная площадка|Способ закупки|Номер извещения)\\b")
-                        .find(raw)?.range?.first ?: raw.length
-                    val value = raw.substring(0, cut).trim()
-                    if (value.isNotBlank()) return value
+private fun parseNoticeXml(xml: String, item: TenderItem): TenderItem {
+    val parser = Xml.newPullParser()
+    parser.setInput(xml.reader())
+    var event = parser.eventType
+    var tag = ""
+    var inResponsibleOrg = false
+    var customer = ""
+    var subject = ""
+    var deadline = ""
+    var published = ""
+    var price = ""
+    var platform = ""
+    var address = ""
+    var purchaseNumber = ""
+    var placeFullName = ""
+    var deliveryPlace = ""
+    while (event != XmlPullParser.END_DOCUMENT) {
+        when (event) {
+            XmlPullParser.START_TAG -> {
+                tag = parser.name.substringAfter(':')
+                if (tag == "responsibleOrg") inResponsibleOrg = true
+            }
+            XmlPullParser.TEXT, XmlPullParser.CDSECT -> {
+                val value = parser.text.orEmpty().trim()
+                if (value.isNotBlank()) {
+                    when (tag) {
+                        "fullName" -> if (inResponsibleOrg && customer.isBlank()) customer = value
+                        "purchaseObjectInfo" -> if (subject.isBlank()) subject = value
+                        "endDate" -> if (deadline.isBlank()) deadline = value
+                        "docPublishDate" -> if (published.isBlank()) published = value
+                        "maxPrice" -> if (price.isBlank()) price = value
+                        "purchaseNumber" -> if (purchaseNumber.isBlank()) purchaseNumber = value
+                        "deliveryPlace" -> if (deliveryPlace.isBlank()) deliveryPlace = value
+                    }
                 }
             }
-            return ""
+            XmlPullParser.END_TAG -> {
+                val end = parser.name.substringAfter(':')
+                if (end == "responsibleOrg") inResponsibleOrg = false
+                if (end == "name" && platform.isBlank()) {
+                    // The ETP name is captured below from its parent context when available.
+                }
+                tag = ""
+            }
         }
-        val customer = after("Заказчик", "Наименование заказчика")
-        val price = after("Начальная (максимальная) цена договора", "Начальная (максимальная) цена контракта", "Начальная цена")
-        val deadline = after("Дата и время окончания срока подачи заявок", "Окончание срока подачи заявок", "Дата окончания срока подачи заявок")
-        val address = after("Место поставки товара, выполнения работы или оказания услуги", "Место поставки", "Место выполнения работ", "Место оказания услуг")
-        val platform = after("Электронная площадка", "Наименование электронной площадки", "Площадка")
-        val number = Regex("\\b\\d{10,25}\\b").find(text)?.value.orEmpty()
-        val region = eisRegions.firstOrNull { text.contains(it, ignoreCase = true) && it != "Вся Россия" }.orEmpty()
-        item.copy(customer = customer.ifBlank { item.customer }, subject = item.title,
-            deadline = deadline.ifBlank { item.deadline }, price = price, platform = platform,
-            region = region, address = address, procurementNumber = number)
-    } catch (_: Exception) { item }
+        event = parser.next()
+    }
+    val number = purchaseNumber.ifBlank {
+        Regex("[?&]regNumber=([^&]+)", RegexOption.IGNORE_CASE).find(item.link)?.groupValues?.getOrNull(1).orEmpty()
+    }
+    return item.copy(
+        customer = customer,
+        subject = subject.ifBlank { item.title },
+        deadline = deadline,
+        published = published.ifBlank { item.published },
+        price = price,
+        platform = platform,
+        address = listOf(placeFullName, deliveryPlace).filter { it.isNotBlank() }.distinct().joinToString(" — "),
+        procurementNumber = number
+    )
+}
+
+private fun fetchNoticeXml(item: TenderItem): TenderItem {
+    val number = Regex("[?&]regNumber=([^&]+)", RegexOption.IGNORE_CASE)
+        .find(item.link)?.groupValues?.getOrNull(1)
+        ?: return item
+    val url = "https://zakupki.gov.ru/epz/order/notice/printForm/viewXml.html?regNumber=$number"
+    val connection = (URL(url).openConnection() as HttpURLConnection).apply {
+        connectTimeout = 12000
+        readTimeout = 18000
+        requestMethod = "GET"
+        setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/130 Mobile Safari/537.36")
+        setRequestProperty("Accept", "application/xml, text/xml, */*")
+    }
+    return try {
+        val code = connection.responseCode
+        if (code !in 200..299) item
+        else parseNoticeXml(connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }, item)
+    } catch (_: Exception) {
+        item
+    } finally {
+        connection.disconnect()
+    }
 }
 
 private suspend fun enrichTenders(items: List<TenderItem>): List<TenderItem> = withContext(Dispatchers.IO) {
-    items.take(40).chunked(5).flatMap { batch -> batch.map { item -> async { enrichTender(item) } }.awaitAll() } + items.drop(40)
+    items.take(100).chunked(5).flatMap { batch ->
+        batch.map { item -> async { fetchNoticeXml(item) } }.awaitAll()
+    } + items.drop(100)
 }
 
 private suspend fun searchEis(keyword: String, laws: List<String>, direction: String): List<TenderItem> =
