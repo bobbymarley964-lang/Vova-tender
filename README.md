@@ -4,11 +4,11 @@ Backend foundation for a personal procurement-monitoring Android app.
 
 ## Current scope
 - FastAPI backend
-- SQLite for local development (PostgreSQL-ready configuration)
-- Procurement categories: security and cleaning
+- SQLite for local development
+- Initial procurement categories: security and cleaning
 - Filters: 44-FZ / 223-FZ, region, keywords and OKPD2
 - Duplicate protection by source + external procurement ID
-- EIS connector status endpoint; live import remains disabled until the official recipient setup and current XSD are validated.
+- Separate source adapters so public EIS monitoring does not depend on a personal EIS account.
 
 ## Run locally
 ```bash
@@ -20,12 +20,23 @@ uvicorn app.main:app --reload
 
 Open http://127.0.0.1:8000/docs
 
-## EIS connection
-Since 1 January 2025, machine-readable EIS information/documents are provided through the EIS delivery services instead of the old FTP server. The official EIS information channel identifies getDocsIP for individuals and getDocsLE for legal entities. Recipients must register and authenticate through ESIA and use the current EIS data-format album and delivery-service instructions.
+## EIS: public monitoring vs bulk machine-readable delivery
+**Searching and viewing procurement notices already published in the public part of zakupki.gov.ru does not require supplier registration, an electronic signature, or a recipient token.** VOVA-TENDER's first EIS connector is intended to monitor public notices and their public cards/documents only.
 
-For this personal app, start with the individual recipient route (getDocsIP). Register at the EIS machine-readable data recipient area through the official EIS portal. After registration, keep the recipient token private. Never send it in chat, put it in Android, or commit it to Git.
+The public EIS search page is the canonical human-facing source:
+https://zakupki.gov.ru/epz/order/quicksearch/search.html
 
-Copy `.env.example` to `.env` and set the recipient token only in the server environment. Do not enable live sync until the current official XSD and instructions have been checked. The old FTP method must not be used.
+The separate EIS machine-readable delivery service (СОИ / getDocsIP or getDocsLE) is an optional bulk-delivery channel. It has its own recipient onboarding and authentication requirements. It is not the same thing as registering as a procurement participant and is not required merely to search public notices. We will not make it a prerequisite for the app's public monitoring.
+
+The old FTP approach must not be used. The public connector must use public website functionality, respect its published technical rules and rate limits, and report a source error rather than silently presenting an incomplete result as a complete search.
+
+## Planned public connector
+- Search public notices under both 44-FZ and 223-FZ.
+- Collect notice number, title, customer, region, initial price, publication/deadline dates, status and public card URL.
+- Read public notice details and available attachments where accessible.
+- Incremental sync, deduplication and change history.
+- Keyword/OKPD2 matching for user-defined categories.
+- Never access private accounts, closed documents or participant-only data.
 
 ## Environment
-Copy `.env.example` to `.env`. Never commit real credentials.
+Copy `.env.example` to `.env`. No EIS token is required for public search. Never commit credentials.
