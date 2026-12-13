@@ -146,7 +146,9 @@ private fun parseSearchResults(doc: Document, law: String, direction: String): L
             .ifBlank { numberLink?.text()?.replace(Regex("\\D"), "").orEmpty() }
         val title = card.selectFirst(".registry-entry__header-mid__title")?.text()?.trim().orEmpty()
         val subject = card.select(".registry-entry__body-value").map { it.text().trim() }.firstOrNull { it.isNotBlank() }.orEmpty().ifBlank { title }
-        val customer = card.selectFirst(".registry-entry__body-href a, .registry-entry__body-href")?.text()?.trim().orEmpty()
+        val customerLink = card.selectFirst("a[href*=organizationId], a[href*=agencyId], .registry-entry__body-href a")
+        val customer = customerLink?.text()?.trim().orEmpty()
+            .ifBlank { extractField(card.text(), listOf("Наименование заказчика", "Заказчик")) }
         val price = card.selectFirst(".price-block__value")?.text()?.trim().orEmpty()
         var published = ""; var deadline = ""
         card.select(".data-block").forEach { block ->
@@ -154,12 +156,12 @@ private fun parseSearchResults(doc: Document, law: String, direction: String): L
             val value = block.selectFirst(".data-block__value")?.text()?.trim().orEmpty()
             when {
                 label.contains("Размещ", true) || label.contains("Опублик", true) -> published = value
-                label.contains("Окончание подачи", true) || label.contains("подачи заявок", true) -> deadline = value
+                label.contains("Окончание", true) && label.contains("заяв", true) -> deadline = value
+                label.contains("срок подачи", true) -> deadline = value
             }
         }
-        val values = card.select(".data-block__value").map { it.text().trim() }.filter { it.isNotBlank() }
-        if (published.isBlank() && values.isNotEmpty()) published = values[0]
-        if (deadline.isBlank() && values.size >= 3) deadline = values[2]
+        if (published.isBlank()) published = extractField(card.text(), listOf("Дата размещения", "Дата публикации"))
+        if (deadline.isBlank()) deadline = extractDeadline(card.text())
         val stage = detectStage(card.text())
         if (link.isBlank() && number.isBlank() && title.isBlank() && subject.isBlank()) return@mapNotNull null
         TenderItem(number.ifBlank { link.ifBlank { title } }, title.ifBlank { subject }, subject, customer, link, card.text(), published, deadline, law, direction, price = price, procurementNumber = number, stage = stage)
@@ -238,14 +240,20 @@ private fun readFeed(url: String, law: String, direction: String): List<TenderIt
                         val identity = guid.ifBlank { link }.ifBlank { title }
                         if (title.isNotBlank()) {
                             val plain = cleanHtml(description)
-                            val customer = ""
+                            val customer = extractField(plain, listOf(
+                                "Наименование заказчика", "Полное наименование заказчика", "Заказчик",
+                                "Организация, осуществляющая закупку"
+                            )).ifBlank {
+                                Regex("(?:Заказчик|Наименование заказчика)\\s*[:：]\\s*([^\\n]{4,200})", RegexOption.IGNORE_CASE)
+                                    .find(plain)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+                            }
                             val subject = extractField(plain, listOf("Наименование объекта закупки", "Предмет закупки", "Объект закупки"))
-                            val deadline = extractField(plain, listOf(
+                            val deadline = extractDeadline(plain).ifBlank { extractField(plain, listOf(
                                 "Дата и время окончания срока подачи заявок",
                                 "Окончание срока подачи заявок",
                                 "Дата окончания подачи заявок",
                                 "Срок окончания подачи заявок"
-                            ))
+                            )) }
                             result.add(TenderItem(
                                 identity, title.trim(), subject.ifBlank { title.trim() }, customer,
                                 link.trim(), plain, published.trim(), deadline, law, direction
@@ -445,9 +453,14 @@ private fun detectStage(text: String): String = when {
 }
 
 private suspend fun enrichTenders(items: List<TenderItem>): List<TenderItem> = withContext(Dispatchers.IO) {
-    items.chunked(20).flatMap { batch ->
-        batch.map { item -> async { fetchNoticeXml(item) } }.awaitAll()
-    }
+    // ЕИС нестабильна при массовых параллельных запросах: ограничиваем нагрузку.
+    val gate = kotlinx.coroutines.sync.Semaphore(3)
+    items.map { item ->
+        async {
+            gate.acquire()
+            try { fetchNoticeXml(item) } finally { gate.release() }
+        }
+    }.awaitAll()
 }
 
 private suspend fun searchEis(keyword: String, laws: List<String>, direction: String, region: String, stages: Set<String>): List<TenderItem> = withContext(Dispatchers.IO) {
@@ -476,8 +489,10 @@ private suspend fun searchEis(keyword: String, laws: List<String>, direction: St
     }
     if (all.isEmpty() && errors.isNotEmpty()) throw IllegalStateException(errors.joinToString("\n"))
     val unique = all.distinctBy { it.id }
-    val enriched = enrichTenders(unique.take(100))
-    val combined = enriched + unique.drop(100)
+    // Список сразу получает поля из RSS/HTML; детали дозагружаем ограниченной пачкой.
+    val enrichedCount = minOf(unique.size, 150)
+    val enriched = enrichTenders(unique.take(enrichedCount))
+    val combined = enriched + unique.drop(enrichedCount)
     // If EIS did not expose a region identifier, do not silently discard
     // notices whose region is not yet parsed from the public card.
     if (region != "Вся Россия" && regionId.isBlank()) {
