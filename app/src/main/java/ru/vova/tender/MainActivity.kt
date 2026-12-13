@@ -305,9 +305,13 @@ private suspend fun searchEis(keyword: String, laws: List<String>, direction: St
         val errors = mutableListOf<String>()
         laws.forEach { law ->
             try {
-                all += readFeed(feedUrl(keyword, law), if (law == "44-ФЗ") "44-ФЗ" else "223-ФЗ", direction)
+                for (page in 1..5) {
+                    val batch = readFeed(feedUrl(keyword, law, page), law, direction)
+                    all += batch
+                    if (batch.size < 100) break
+                }
             } catch (e: Exception) {
-                errors += "$law: ${e.message ?: "ошибка соединения"}"
+                errors += "$" + "law: $" + "{e.message ?: "ошибка соединения"}"
             }
         }
         if (all.isEmpty() && errors.isNotEmpty()) throw IllegalStateException(errors.joinToString("\\n"))
