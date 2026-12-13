@@ -8,24 +8,34 @@ class EISNotConfigured(RuntimeError):
 def connector_status():
     enabled = os.getenv("EIS_ENABLED", "false").lower() == "true"
     url = os.getenv("EIS_SERVICE_URL", "").strip()
-    if enabled and url:
+    token_present = bool(os.getenv("EIS_RECIPIENT_TOKEN", "").strip())
+
+    if enabled and url and token_present:
         return {
-            "status": "credentials_and_protocol_review_required",
-            "message": "Endpoint is set. Verify current EIS recipient registration, authentication, certificates and data-format specification before enabling imports."
+            "status": "ready_for_protocol_validation",
+            "message": "Endpoint and recipient token are configured. The SOAP request and XML parser still need validation against the current official EIS XSD and instructions."
         }
+    missing = []
+    if not url:
+        missing.append("EIS_SERVICE_URL")
+    if not token_present:
+        missing.append("EIS_RECIPIENT_TOKEN")
+    if not enabled:
+        missing.append("EIS_ENABLED=true")
     return {
         "status": "not_configured",
-        "message": "Live EIS import is not enabled. Register as a recipient of machine-readable EIS data and configure the official service according to the current EIS instructions."
+        "missing": missing,
+        "message": "Live EIS import is disabled until the recipient registration and current official integration specification are available."
     }
 
 
 def sync_from_eis():
     status = connector_status()
-    if status["status"] != "credentials_and_protocol_review_required":
+    if status["status"] != "ready_for_protocol_validation":
         raise EISNotConfigured(status["message"])
-    # Intentionally no guessed URL, SOAP method, token flow or XML schema.
-    # Implement the transport/parser only against the current official EIS specification.
+    # Do not guess the SOAP envelope, namespaces, XSD element order or token header.
+    # Implement the transport/parser only after validating the current official EIS XSD.
     raise EISNotConfigured(
-        "EIS endpoint is configured, but the official transport/authentication adapter "
-        "has not yet been implemented against your current EIS recipient specification."
+        "Recipient settings are present. The live adapter is waiting for validation "
+        "against the current official EIS XSD and service instructions."
     )
