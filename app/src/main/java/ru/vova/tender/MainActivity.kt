@@ -281,9 +281,10 @@ private fun fetchNoticeXml(item: TenderItem): TenderItem {
                     .timeout(9000).get().body().text()
             } catch (_: Exception) { "" }
             val stage = when {
-                pageText.contains("Подача заявок", true) -> "Приём заявок"
+                pageText.contains("Закупка отменена", true) || pageText.contains("Процедура отменена", true) -> "Закупка отменена"
+                pageText.contains("Закупка завершена", true) || pageText.contains("Размещение завершено", true) || pageText.contains("Процедура завершена", true) -> "Закупка завершена"
                 pageText.contains("Работа комиссии", true) -> "Работа комиссии"
-                pageText.contains("Закупка завершена", true) || pageText.contains("Процедура завершена", true) -> "Завершённые"
+                pageText.contains("Подача заявок", true) -> "Подача заявок"
                 else -> ""
             }
             parsed.copy(stage = stage)
@@ -328,7 +329,7 @@ private fun VovaTenderScreen(openUrl: (String) -> Unit) {
     var keyword by remember { mutableStateOf("охрана") }
     var region by remember { mutableStateOf("Сахалинская область") }
     var regionExpanded by remember { mutableStateOf(false) }
-    var selectedStages by remember { mutableStateOf(setOf("Приём заявок", "Работа комиссии", "Завершённые")) }
+    var selectedStages by remember { mutableStateOf(setOf("Подача заявок", "Работа комиссии", "Закупка завершена", "Закупка отменена")) }
     var fz44 by remember { mutableStateOf(true) }
     var fz223 by remember { mutableStateOf(true) }
     var loading by remember { mutableStateOf(false) }
@@ -406,7 +407,7 @@ private fun VovaTenderScreen(openUrl: (String) -> Unit) {
                 }
                 Text("Этап закупки", fontWeight = FontWeight.SemiBold)
                 Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
-                    listOf("Приём заявок", "Работа комиссии", "Завершённые").forEach { stage ->
+                    listOf("Подача заявок", "Работа комиссии", "Закупка завершена", "Закупка отменена").forEach { stage ->
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Checkbox(checked = stage in selectedStages, onCheckedChange = { checked ->
                                 selectedStages = if (checked) selectedStages + stage else selectedStages - stage
@@ -432,8 +433,12 @@ private fun VovaTenderScreen(openUrl: (String) -> Unit) {
                                             it.address.contains(region, ignoreCase = true) ||
                                             (it.region.isBlank() && (it.title + " " + it.description).contains(region, true))
                                     }).take(100)
-                                    items = if (selectedStages.size == 3) byRegion else byRegion.filter { it.stage in selectedStages }
-                                    status = "Найдено в RSS: ${found.size}. Подробные карточки загружены для первых ${minOf(found.size, 100)}. Этап распознан у ${detailed.count { it.stage.isNotBlank() }}. Показано: ${items.size}."
+                                    items = if (selectedStages.size == 4) byRegion else byRegion.filter {
+                                        it.stage in selectedStages || it.stage.isBlank()
+                                    }
+                                    val recognizedStages = detailed.count { it.stage.isNotBlank() }
+                                    val unknownStages = items.count { it.stage.isBlank() }
+                                    status = "Найдено в RSS: ${found.size}. Подробные карточки загружены для первых ${minOf(found.size, 100)}. Этап определён у ${recognizedStages}; без определённого этапа оставлено в выдаче: ${unknownStages}. Показано: ${items.size}."
                                     if (items.isEmpty()) status += " Попробуй изменить запрос или регион."
                                 } catch (e: Exception) {
                                     error = e.message ?: "Не удалось выполнить поиск"; status = "Поиск не завершён."
@@ -485,8 +490,7 @@ private fun VovaTenderScreen(openUrl: (String) -> Unit) {
                                 Text("Опубликовано: ${tender.published.ifBlank { "нет данных" }}", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
                                 Text("Подача заявок до: ${tender.deadline.ifBlank { "нет данных в карточке" }}", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
                                 if (tender.platform.isNotBlank()) Text("Площадка: ${tender.platform}", style = MaterialTheme.typography.bodySmall)
-                                if (tender.stage.isNotBlank()) Text("Этап: ${tender.stage}", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
-                                if (tender.stage.isNotBlank()) Text("Этап: ${tender.stage}", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                                Text("Этап: ${tender.stage.ifBlank { "не удалось определить по открытым данным ЕИС" }}", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
                                 if (tender.procurementNumber.isNotBlank()) Text("№ извещения: ${tender.procurementNumber}", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
                                 if (tender.link.isNotBlank()) TextButton(onClick = { openUrl(tender.link) }) { Text("Открыть закупку в ЕИС") }
                             }
