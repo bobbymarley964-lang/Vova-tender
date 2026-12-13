@@ -305,48 +305,76 @@ private fun parseLabeledHtml(doc: Document, item: TenderItem): TenderItem {
 }
 
 private fun fetchNoticeXml(item: TenderItem): TenderItem {
-    val number = Regex("[?&]regNumber=([^&]+)", RegexOption.IGNORE_CASE)
-        .find(item.link)?.groupValues?.getOrNull(1)
-        ?: return item
-    val url = "https://zakupki.gov.ru/epz/order/notice/printForm/viewXml.html?regNumber=$number"
-    val connection = (URL(url).openConnection() as HttpURLConnection).apply {
-        connectTimeout = 12000
-        readTimeout = 18000
-        requestMethod = "GET"
-        setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/130 Mobile Safari/537.36")
-        setRequestProperty("Accept", "application/xml, text/xml, */*")
-    }
     return try {
-        val code = connection.responseCode
-        if (code !in 200..299) item
-        else {
-            val parsed = parseNoticeXml(connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }, item)
-            val pageText = try {
-                Jsoup.connect(item.link).userAgent("Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/130 Mobile Safari/537.36")
-                    .timeout(9000).get().body().text()
-            } catch (_: Exception) { "" }
-            val pageDeadline = Regex("(?:Окончание подачи заявок|Окончание срока подачи заявок|Дата и время окончания срока подачи заявок)\\s*[:：]?\\s*(\\d{2}\\.\\d{2}\\.\\d{4}(?:\\s+\\d{2}:\\d{2})?)", RegexOption.IGNORE_CASE)
-                .find(pageText)?.groupValues?.getOrNull(1).orEmpty()
-            val stage = when {
-                pageText.contains("Закупка отменена", true) || pageText.contains("Процедура отменена", true) -> "Закупка отменена"
-                pageText.contains("Закупка завершена", true) || pageText.contains("Размещение завершено", true) || pageText.contains("Процедура завершена", true) -> "Закупка завершена"
-                pageText.contains("Работа комиссии", true) -> "Работа комиссии"
-                pageText.contains("Подача заявок", true) -> "Подача заявок"
-                else -> ""
+        if (item.law == "223-ФЗ") {
+            val doc = Jsoup.connect(item.link)
+                .userAgent("Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/130 Mobile Safari/537.36")
+                .timeout(15000).get()
+            val parsed = parseLabeledHtml(doc, item)
+            val pageText = doc.body().text()
+            val stage = detectStage(pageText)
+            val deadline = parsed.deadline.ifBlank { extractDeadline(pageText) }
+            parsed.copy(deadline = deadline, stage = stage)
+        } else {
+            val number = Regex("[?&]regNumber=([^&]+)", RegexOption.IGNORE_CASE)
+                .find(item.link)?.groupValues?.getOrNull(1) ?: return item
+            val url = "https://zakupki.gov.ru/epz/order/notice/printForm/viewXml.html?regNumber=$number"
+            val connection = (URL(url).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 12000
+                readTimeout = 18000
+                requestMethod = "GET"
+                setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/130 Mobile Safari/537.36")
+                setRequestProperty("Accept", "application/xml, text/xml, */*")
             }
-            parsed.copy(stage = stage, deadline = parsed.deadline.ifBlank { pageDeadline })
+            try {
+                val parsed = if (connection.responseCode in 200..299) {
+                    parseNoticeXml(connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }, item)
+                } else item
+                val doc = try {
+                    Jsoup.connect(item.link).userAgent("Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/130 Mobile Safari/537.36")
+                        .timeout(10000).get()
+                } catch (_: Exception) { null }
+                val htmlParsed = if (doc != null) parseLabeledHtml(doc, parsed) else parsed
+                val pageText = doc?.body()?.text().orEmpty()
+                htmlParsed.copy(
+                    deadline = htmlParsed.deadline.ifBlank { extractDeadline(pageText) },
+                    stage = detectStage(pageText),
+                    customer = htmlParsed.customer.ifBlank { parsed.customer }
+                )
+            } finally {
+                connection.disconnect()
+            }
         }
     } catch (_: Exception) {
         item
-    } finally {
-        connection.disconnect()
     }
 }
 
+private fun extractDeadline(text: String): String {
+    val labels = listOf(
+        "Дата и время окончания срока подачи заявок",
+        "Окончание срока подачи заявок",
+        "Окончание подачи заявок",
+        "Дата окончания срока подачи заявок",
+        "Дата окончания подачи заявок"
+    )
+    val labelPattern = labels.joinToString("|") { Regex.escape(it) }
+    return Regex("(?:$labelPattern)\\s*[:：]?\\s*(\\d{2}\\.\\d{2}\\.\\d{4}(?:\\s+\\d{2}:\\d{2})?)", RegexOption.IGNORE_CASE)
+        .find(text)?.groupValues?.getOrNull(1).orEmpty()
+}
+
+private fun detectStage(text: String): String = when {
+    text.contains("Закупка отменена", true) || text.contains("Процедура отменена", true) -> "Закупка отменена"
+    text.contains("Закупка завершена", true) || text.contains("Размещение завершено", true) || text.contains("Процедура завершена", true) -> "Закупка завершена"
+    text.contains("Работа комиссии", true) -> "Работа комиссии"
+    text.contains("Подача заявок", true) -> "Подача заявок"
+    else -> ""
+}
+
 private suspend fun enrichTenders(items: List<TenderItem>): List<TenderItem> = withContext(Dispatchers.IO) {
-    items.take(100).chunked(5).flatMap { batch ->
+    items.chunked(10).flatMap { batch ->
         batch.map { item -> async { fetchNoticeXml(item) } }.awaitAll()
-    } + items.drop(100)
+    }
 }
 
 private suspend fun searchEis(keyword: String, laws: List<String>, direction: String): List<TenderItem> =
