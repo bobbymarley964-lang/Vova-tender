@@ -5,4 +5,14 @@
             <certificates src="system" />
         </trust-anchors>
     </base-config>
+
+    <!-- EIS moved zakupki.gov.ru to the Ministry of Digital Development CA in July 2026.
+         Keep the additional trust anchor restricted to this host and its subdomains. -->
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="true">zakupki.gov.ru</domain>
+        <trust-anchors>
+            <certificates src="system" />
+            <certificates src="@raw/russian_trusted_root_ca" />
+        </trust-anchors>
+    </domain-config>
 </network-security-config>
