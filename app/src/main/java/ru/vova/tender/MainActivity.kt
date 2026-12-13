@@ -313,7 +313,7 @@ private suspend fun searchEis(keyword: String, laws: List<String>, direction: St
                     if (batch.size < 100) break
                 }
             } catch (e: Exception) {
-                errors += "$" + "law: $" + "{e.message ?: "ошибка соединения"}"
+                errors += law + ": " + (e.message ?: "ошибка соединения")
             }
         }
         if (all.isEmpty() && errors.isNotEmpty()) throw IllegalStateException(errors.joinToString("\\n"))
@@ -426,13 +426,13 @@ private fun VovaTenderScreen(openUrl: (String) -> Unit) {
                                     items = found
                                     status = "Найдено в RSS: ${found.size}. Загружаю подробности карточек ЕИС…"
                                     val detailed = enrichTenders(found)
-                                    val byRegion = if (region == "Вся Россия") detailed else detailed.filter {
+                                    val byRegion = (if (region == "Вся Россия") detailed else detailed.filter {
                                         it.region.equals(region, ignoreCase = true) ||
                                             it.address.contains(region, ignoreCase = true) ||
                                             (it.region.isBlank() && (it.title + " " + it.description).contains(region, true))
-                                    }
+                                    }).take(100)
                                     items = if (selectedStages.size == 3) byRegion else byRegion.filter { it.stage in selectedStages }
-                                    status = "Получено из RSS: ${found.size}. Структурированные карточки проверены: ${minOf(found.size, 100)}. Этап распознан у ${detailed.count { it.stage.isNotBlank() }}. Показано: ${items.size}."
+                                    status = "Найдено в RSS: ${found.size}. Подробные карточки загружены для первых ${minOf(found.size, 100)}. Этап распознан у ${detailed.count { it.stage.isNotBlank() }}. Показано: ${items.size}."
                                     if (items.isEmpty()) status += " Попробуй изменить запрос или регион."
                                 } catch (e: Exception) {
                                     error = e.message ?: "Не удалось выполнить поиск"; status = "Поиск не завершён."
