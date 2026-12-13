@@ -45,7 +45,8 @@ private data class TenderItem(
     val platform: String = "",
     val region: String = "",
     val address: String = "",
-    val procurementNumber: String = ""
+    val procurementNumber: String = "",
+    val stage: String = ""
 )
 
 private val eisRegions = listOf(
@@ -84,10 +85,10 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private fun feedUrl(keyword: String, law: String): String {
+private fun feedUrl(keyword: String, law: String, page: Int = 1): String {
     val encoded = URLEncoder.encode(keyword, "UTF-8")
     val lawParam = if (law == "44-ФЗ") "fz44" else "fz223"
-    return "https://zakupki.gov.ru/epz/order/extendedsearch/rss.html?searchString=$encoded&morphology=on&pageNumber=1&$lawParam=on"
+    return "https://zakupki.gov.ru/epz/order/extendedsearch/rss.html?searchString=$encoded&morphology=on&pageNumber=$page&$lawParam=on"
 }
 
 private fun cleanHtml(value: String): String =
@@ -194,6 +195,8 @@ private fun parseNoticeXml(xml: String, item: TenderItem): TenderItem {
     var event = parser.eventType
     var tag = ""
     var inResponsibleOrg = false
+    var inEtp = false
+    var inKladr = false
     var customer = ""
     var subject = ""
     var deadline = ""
@@ -209,6 +212,8 @@ private fun parseNoticeXml(xml: String, item: TenderItem): TenderItem {
             XmlPullParser.START_TAG -> {
                 tag = parser.name.substringAfter(':')
                 if (tag == "responsibleOrg") inResponsibleOrg = true
+                if (tag == "ETP") inEtp = true
+                if (tag == "kladr") inKladr = true
             }
             XmlPullParser.TEXT, XmlPullParser.CDSECT -> {
                 val value = parser.text.orEmpty().trim()
@@ -221,15 +226,16 @@ private fun parseNoticeXml(xml: String, item: TenderItem): TenderItem {
                         "maxPrice" -> if (price.isBlank()) price = value
                         "purchaseNumber" -> if (purchaseNumber.isBlank()) purchaseNumber = value
                         "deliveryPlace" -> if (deliveryPlace.isBlank()) deliveryPlace = value
+                        "name" -> if (inEtp && platform.isBlank()) platform = value
+                        "fullName" -> if (inKladr && placeFullName.isBlank()) placeFullName = value
                     }
                 }
             }
             XmlPullParser.END_TAG -> {
                 val end = parser.name.substringAfter(':')
                 if (end == "responsibleOrg") inResponsibleOrg = false
-                if (end == "name" && platform.isBlank()) {
-                    // The ETP name is captured below from its parent context when available.
-                }
+                if (end == "ETP") inEtp = false
+                if (end == "kladr") inKladr = false
                 tag = ""
             }
         }
