@@ -101,19 +101,20 @@ private fun cleanHtml(value: String): String =
 
 private fun extractField(text: String, labels: List<String>): String {
     val lines = text.lines().map { it.trim() }.filter { it.isNotBlank() }
+    val nextField = Regex("^(?:Начальная цена|Цена контракта|Валюта|Размещено|Дата публикации|Окончание|Срок подачи|Подача заявок|Номер извещения|Способ закупки|Электронная площадка|Место поставки|Наименование объекта закупки|Объект закупки)\\s*[:：]", RegexOption.IGNORE_CASE)
     for (i in lines.indices) {
         val line = lines[i]
         val label = labels.firstOrNull { line.contains(it, ignoreCase = true) } ?: continue
         val after = line.substringAfter(label, "").trim().trim(':', '-', ' ')
-        if (after.isNotBlank() && after.length > 2) return after
+        if (after.isNotBlank() && after.length > 2 && !nextField.containsMatchIn(after)) return after
         for (j in i + 1 until minOf(i + 4, lines.size)) {
             val candidate = lines[j].trim()
-            if (candidate.isNotBlank() && labels.none { candidate.contains(it, true) }) return candidate
+            if (candidate.isNotBlank() && !nextField.containsMatchIn(candidate) &&
+                labels.none { candidate.contains(it, true) }) return candidate
         }
     }
     return ""
 }
-
 private fun readFeed(url: String, law: String, direction: String): List<TenderItem> {
     val connection = (URL(url).openConnection() as HttpURLConnection).apply {
         connectTimeout = 18000
