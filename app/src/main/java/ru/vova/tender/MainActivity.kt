@@ -485,6 +485,7 @@ private fun VovaTenderScreen(openUrl: (String) -> Unit) {
                                 Text("Подача заявок до: ${tender.deadline.ifBlank { "нет данных в карточке" }}", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
                                 if (tender.platform.isNotBlank()) Text("Площадка: ${tender.platform}", style = MaterialTheme.typography.bodySmall)
                                 if (tender.stage.isNotBlank()) Text("Этап: ${tender.stage}", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                                if (tender.stage.isNotBlank()) Text("Этап: ${tender.stage}", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
                                 if (tender.procurementNumber.isNotBlank()) Text("№ извещения: ${tender.procurementNumber}", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
                                 if (tender.link.isNotBlank()) TextButton(onClick = { openUrl(tender.link) }) { Text("Открыть закупку в ЕИС") }
                             }
