@@ -1,6 +1,6 @@
 from fastapi import FastAPI, HTTPException, Query
 from .storage import init_db, list_tenders, list_categories
-from .eis import connector_status, sync_from_eis, EISNotConfigured
+from .eis import connector_status, sync_from_eis, EISNotConfigured, EISSourceError
 
 app = FastAPI(
     title="VOVA-TENDER API",
@@ -43,5 +43,5 @@ def eis_status():
 def eis_sync():
     try:
         return sync_from_eis()
-    except EISNotConfigured as exc:
+    except (EISNotConfigured, EISSourceError) as exc:
         raise HTTPException(status_code=503, detail=str(exc))
