@@ -127,9 +127,9 @@ def _parse_feed(xml_text: str) -> list[Tender]:
             continue
         full_text = f"{title} {description}"
         law = _law_from_text(full_text)
-        # RSS does not always include the law label. Do not invent it.
-        if not law:
-            continue
+        # RSS does not always include the law label. Preserve the record as
+        # UNKNOWN instead of guessing; clients can distinguish it explicitly.
+        law = law or "UNKNOWN"
         number_match = re.search(r"\b\d{10,25}\b", identity)
         external_id = number_match.group(0) if number_match else identity
         parsed.append(Tender(
@@ -196,5 +196,5 @@ def sync_from_eis():
         "records_saved_or_updated": saved,
         "records_skipped": skipped,
         "errors": errors,
-        "note": "RSS fields are limited; missing law/region/customer/deadline values are left blank rather than guessed.",
+        "note": "RSS fields are limited; missing law is marked UNKNOWN and missing region/customer/deadline values are left blank rather than guessed.",
     }
