@@ -40,3 +40,22 @@ The old FTP approach must not be used. The public connector must use public webs
 
 ## Environment
 Copy `.env.example` to `.env`. No EIS token is required for public search. Never commit credentials.
+
+
+## Server-side public search API
+
+The Android app must not connect directly to zakupki.gov.ru. The backend exposes
+`GET /api/v1/search?keyword=охрана&laws=44-FZ,223-FZ&limit=100` and fetches
+the public EIS RSS feeds from the server. This keeps EIS TLS/network handling
+off the user's phone and does not require the user to install certificates,
+register as a supplier, or provide an EIS token.
+
+A Render Blueprint is included in `render.yaml`. Deploy the repository as a
+Web Service from Render's Blueprint flow. After deployment, set the Android
+client's API base URL to the generated `onrender.com` HTTPS address and build
+a new APK. The free service may sleep when idle, so the first request can take
+longer while it wakes up.
+
+The EIS source connection still uses normal TLS certificate validation on the
+server. The app does not disable SSL verification or trust arbitrary
+certificates.
