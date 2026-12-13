@@ -97,6 +97,7 @@ private fun eisUrl(keyword: String, law: String, page: Int, regionId: String, st
     // EIS extended search expects a checkbox parameter, not regions=<id>.
     if (regionId.isNotBlank()) {
         params += "region_regions_$regionId=region_regions_$regionId"
+        params += "regions=$regionId"
         params += "regionDeleted=false"
     }
     if ("Подача заявок" in stages) params += "af=on"
@@ -113,7 +114,7 @@ private fun resolveRegionId(region: String): String {
     if (region.isBlank() || region == "Вся Россия") return ""
     // EIS checkbox IDs use the subject's numeric region code. Keep a known fallback
     // for Sakhalin because EIS may omit the checkbox from its initial HTML response.
-    val known = mapOf("Сахалинская область" to "65")
+    val known = mapOf("Сахалинская область" to "5277335")
     return try {
         val form = fetchEisHtml("https://zakupki.gov.ru/epz/order/extendedsearch/search.html")
         val normalized = region.trim().replace(Regex("\\s+"), " ")
