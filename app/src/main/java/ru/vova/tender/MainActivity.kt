@@ -389,9 +389,14 @@ private fun VovaTenderScreen(openUrl: (String) -> Unit) {
                                 }
                                 Text(tender.subject, fontWeight = FontWeight.SemiBold)
                                 if (tender.customer.isNotBlank()) Text("Заказчик: ${tender.customer}", style = MaterialTheme.typography.bodyMedium)
-                                else Text("Заказчик: нет данных в RSS", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
-                                Text("Дата публикации: ${tender.published.ifBlank { "нет данных" }}", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
-                                Text("Окончание подачи: ${tender.deadline.ifBlank { "нет данных в RSS" }}", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+                                else Text("Заказчик: уточняется в карточке ЕИС", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+                                if (tender.price.isNotBlank()) Text("Начальная цена: ${tender.price}", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                                if (tender.region.isNotBlank()) Text("Регион: ${tender.region}", style = MaterialTheme.typography.bodySmall)
+                                if (tender.address.isNotBlank()) Text("Место оказания услуг / поставки: ${tender.address}", style = MaterialTheme.typography.bodySmall)
+                                Text("Опубликовано: ${tender.published.ifBlank { "нет данных" }}", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+                                Text("Подача заявок до: ${tender.deadline.ifBlank { "нет данных в карточке" }}", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+                                if (tender.platform.isNotBlank()) Text("Площадка: ${tender.platform}", style = MaterialTheme.typography.bodySmall)
+                                if (tender.procurementNumber.isNotBlank()) Text("№ извещения: ${tender.procurementNumber}", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
                                 if (tender.link.isNotBlank()) TextButton(onClick = { openUrl(tender.link) }) { Text("Открыть закупку в ЕИС") }
                             }
                         }
