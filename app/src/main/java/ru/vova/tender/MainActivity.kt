@@ -112,9 +112,7 @@ private fun fetchEisHtml(url: String): Document = Jsoup.connect(url)
     .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8").timeout(25000).get()
 private fun resolveRegionId(region: String): String {
     if (region.isBlank() || region == "Вся Россия") return ""
-    // EIS checkbox IDs use the subject's numeric region code. Keep a known fallback
-    // for Sakhalin because EIS may omit the checkbox from its initial HTML response.
-    val known = mapOf("Сахалинская область" to "5277335")
+    // Never guess an internal EIS region ID: resolve it from the live public search form.
     return try {
         val form = fetchEisHtml("https://zakupki.gov.ru/epz/order/extendedsearch/search.html")
         val normalized = region.trim().replace(Regex("\\s+"), " ")
@@ -125,9 +123,9 @@ private fun resolveRegionId(region: String): String {
             label.trim().replace(Regex("\\s+"), " ").equals(normalized, true)
         }
         Regex("region_regions_(\\d+)").find(input?.attr("name").orEmpty())?.groupValues?.getOrNull(1)
-            ?: known[normalized].orEmpty()
+            .orEmpty()
     } catch (_: Exception) {
-        known[region.trim()].orEmpty()
+        ""
     }
 }
 
@@ -447,12 +445,13 @@ private suspend fun searchEis(keyword: String, laws: List<String>, direction: St
     if (laws.isEmpty()) throw IllegalArgumentException("Выбери хотя бы один закон: 44-ФЗ или 223-ФЗ")
     if (stages.isEmpty()) throw IllegalArgumentException("Выбери хотя бы один этап закупки")
     val regionId = resolveRegionId(region)
-    if (region != "Вся Россия" && regionId.isBlank()) throw IllegalStateException("Не удалось определить код региона «$region» в форме ЕИС. Поиск остановлен, чтобы не показать неполную выдачу.")
     val all = mutableListOf<TenderItem>()
     val errors = mutableListOf<String>()
     laws.forEach { law ->
         try {
             for (page in 1..10) {
+                // If the live EIS form did not expose a region identifier, search without
+                // a guessed filter. The result is enriched below and region-filtered locally.
                 val batch = parseSearchResults(fetchEisHtml(eisUrl(keyword, law, page, regionId, stages)), law, direction)
                 all += batch
                 if (batch.size < 50) break
@@ -460,7 +459,19 @@ private suspend fun searchEis(keyword: String, laws: List<String>, direction: St
         } catch (e: Exception) { errors += law + ": " + (e.message ?: "ошибка соединения") }
     }
     if (all.isEmpty() && errors.isNotEmpty()) throw IllegalStateException(errors.joinToString("\n"))
-    all.distinctBy { it.id }
+    val unique = all.distinctBy { it.id }
+    // Detail-page enrichment was implemented but never called: customer, deadline,
+    // price and delivery-place fields therefore stayed empty in search results.
+    val enriched = enrichTenders(unique.take(100))
+    val combined = enriched + unique.drop(100)
+    if (region != "Вся Россия" && regionId.isBlank()) {
+        val needle = region.trim().lowercase()
+        return@withContext combined.filter {
+            it.region.lowercase().contains(needle) || it.address.lowercase().contains(needle) ||
+                it.description.lowercase().contains(needle)
+        }
+    }
+    combined
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -474,7 +485,7 @@ private fun VovaTenderScreen(openUrl: (String) -> Unit) {
     var fz44 by remember { mutableStateOf(true) }
     var fz223 by remember { mutableStateOf(true) }
     var loading by remember { mutableStateOf(false) }
-    var status by remember { mutableStateOf("Выбери направление и нажми «Найти закупки». Поиск выполняется в публичной RSS-ленте ЕИС.") }
+    var status by remember { mutableStateOf("Выбери направление и нажми «Найти закупки». Поиск выполняется по открытым страницам ЕИС.") }
     var items by remember { mutableStateOf<List<TenderItem>>(emptyList()) }
     var error by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
@@ -572,7 +583,7 @@ private fun VovaTenderScreen(openUrl: (String) -> Unit) {
                                     items = found
                                     val knownCustomers = found.count { it.customer.isNotBlank() }
                                     val knownDeadlines = found.count { it.deadline.isNotBlank() }
-                                    status = "ЕИС вернула: ${found.size}. Заказчик указан у ${knownCustomers}, срок подачи — у ${knownDeadlines}. Регион и этапы переданы непосредственно в параметры поиска ЕИС."
+                                    status = "Найдено: ${found.size}. Данные карточек дополнительно загружены из ЕИС. Заказчик указан у ${knownCustomers}, срок подачи — у ${knownDeadlines}."
                                     if (items.isEmpty()) status += " Попробуй изменить запрос или регион."
                                 } catch (e: Exception) {
                                     error = e.message ?: "Не удалось выполнить поиск"; status = "Поиск не завершён."
