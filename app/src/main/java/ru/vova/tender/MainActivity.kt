@@ -87,11 +87,57 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private fun feedUrl(keyword: String, law: String, page: Int = 1): String {
-    val encoded = URLEncoder.encode(keyword, "UTF-8")
-    val lawParam = if (law == "44-ФЗ") "fz44" else "fz223"
-    return "https://zakupki.gov.ru/epz/order/extendedsearch/rss.html?searchString=$encoded&morphology=on&pageNumber=$page&$lawParam=on"
+private fun eisUrl(keyword: String, law: String, page: Int, regionId: String, stages: Set<String>): String {
+    val params = mutableListOf("searchString=" + URLEncoder.encode(keyword, "UTF-8"), "morphology=on", "pageNumber=$page", "sortDirection=false", "recordsPerPage=_50", "showLotsInfoHidden=false", "sortBy=UPDATE_DATE", if (law == "44-ФЗ") "fz44=on" else "fz223=on", "currencyIdGeneral=-1")
+    if (regionId.isNotBlank()) { params += "regions=$regionId"; params += "region_regions_$regionId=region_regions_$regionId" }
+    if ("Подача заявок" in stages) params += "af=on"
+    if ("Работа комиссии" in stages) params += "ca=on"
+    if ("Закупка завершена" in stages) params += "pc=on"
+    if ("Закупка отменена" in stages) params += "pa=on"
+    return "https://zakupki.gov.ru/epz/order/extendedsearch/results.html?" + params.joinToString("&")
 }
+private fun fetchEisHtml(url: String): Document = Jsoup.connect(url)
+    .userAgent("Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/130 Mobile Safari/537.36")
+    .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8").timeout(25000).get()
+private fun resolveRegionId(region: String): String {
+    if (region.isBlank() || region == "Вся Россия") return ""
+    return try {
+        val form = fetchEisHtml("https://zakupki.gov.ru/epz/order/extendedsearch/search.html")
+        val option = form.select("select[name=regions] option").firstOrNull { it.text().trim().equals(region, true) }
+        if (option != null) option.attr("value").trim() else {
+            val input = form.select("input[name^=region_regions_]").firstOrNull { e ->
+                (e.parent()?.text().orEmpty() + " " + e.parent()?.parent()?.text().orEmpty()).contains(region, true)
+            }
+            Regex("region_regions_(\\d+)").find(input?.attr("name").orEmpty())?.groupValues?.getOrNull(1).orEmpty()
+        }
+    } catch (_: Exception) { "" }
+}
+private fun parseSearchResults(doc: Document, law: String, direction: String): List<TenderItem> =
+    doc.select("div.search-registry-entry-block, div.registry-entry__form").mapNotNull { card ->
+        val numberLink = card.selectFirst(".registry-entry__header-mid__number a, a[href*=regNumber]")
+        val link = numberLink?.absUrl("href").orEmpty().ifBlank { numberLink?.attr("href").orEmpty() }
+        val number = Regex("(?:regNumber=|/)(\\d{10,})").find(link)?.groupValues?.getOrNull(1).orEmpty()
+            .ifBlank { numberLink?.text()?.replace(Regex("\\D"), "").orEmpty() }
+        val title = card.selectFirst(".registry-entry__header-mid__title")?.text()?.trim().orEmpty()
+        val subject = card.select(".registry-entry__body-value").map { it.text().trim() }.firstOrNull { it.isNotBlank() }.orEmpty().ifBlank { title }
+        val customer = card.selectFirst(".registry-entry__body-href a, .registry-entry__body-href")?.text()?.trim().orEmpty()
+        val price = card.selectFirst(".price-block__value")?.text()?.trim().orEmpty()
+        var published = ""; var deadline = ""
+        card.select(".data-block").forEach { block ->
+            val label = block.selectFirst(".data-block__title")?.text()?.trim().orEmpty()
+            val value = block.selectFirst(".data-block__value")?.text()?.trim().orEmpty()
+            when {
+                label.contains("Размещ", true) || label.contains("Опублик", true) -> published = value
+                label.contains("Окончание подачи", true) || label.contains("подачи заявок", true) -> deadline = value
+            }
+        }
+        val values = card.select(".data-block__value").map { it.text().trim() }.filter { it.isNotBlank() }
+        if (published.isBlank() && values.isNotEmpty()) published = values[0]
+        if (deadline.isBlank() && values.size >= 3) deadline = values[2]
+        val stage = detectStage(card.text())
+        if (link.isBlank() && number.isBlank() && title.isBlank() && subject.isBlank()) return@mapNotNull null
+        TenderItem(number.ifBlank { link.ifBlank { title } }, title.ifBlank { subject }, subject, customer, link, card.text(), published, deadline, law, direction, price = price, procurementNumber = number, stage = stage)
+    }
 
 private fun cleanHtml(value: String): String =
     Html.fromHtml(value, Html.FROM_HTML_MODE_LEGACY).toString()
@@ -378,25 +424,25 @@ private suspend fun enrichTenders(items: List<TenderItem>): List<TenderItem> = w
     }
 }
 
-private suspend fun searchEis(keyword: String, laws: List<String>, direction: String): List<TenderItem> =
-    withContext(Dispatchers.IO) {
-        if (laws.isEmpty()) throw IllegalArgumentException("Выбери хотя бы один закон: 44-ФЗ или 223-ФЗ")
-        val all = mutableListOf<TenderItem>()
-        val errors = mutableListOf<String>()
-        laws.forEach { law ->
-            try {
-                for (page in 1..5) {
-                    val batch = readFeed(feedUrl(keyword, law, page), law, direction)
-                    all += batch
-                    if (batch.size < 100) break
-                }
-            } catch (e: Exception) {
-                errors += law + ": " + (e.message ?: "ошибка соединения")
+private suspend fun searchEis(keyword: String, laws: List<String>, direction: String, region: String, stages: Set<String>): List<TenderItem> = withContext(Dispatchers.IO) {
+    if (laws.isEmpty()) throw IllegalArgumentException("Выбери хотя бы один закон: 44-ФЗ или 223-ФЗ")
+    if (stages.isEmpty()) throw IllegalArgumentException("Выбери хотя бы один этап закупки")
+    val regionId = resolveRegionId(region)
+    if (region != "Вся Россия" && regionId.isBlank()) throw IllegalStateException("Не удалось определить код региона «$region» в форме ЕИС. Поиск остановлен, чтобы не показать неполную выдачу.")
+    val all = mutableListOf<TenderItem>()
+    val errors = mutableListOf<String>()
+    laws.forEach { law ->
+        try {
+            for (page in 1..10) {
+                val batch = parseSearchResults(fetchEisHtml(eisUrl(keyword, law, page, regionId, stages)), law, direction)
+                all += batch
+                if (batch.size < 50) break
             }
-        }
-        if (all.isEmpty() && errors.isNotEmpty()) throw IllegalStateException(errors.joinToString("\\n"))
-        all.distinctBy { it.id }
+        } catch (e: Exception) { errors += law + ": " + (e.message ?: "ошибка соединения") }
     }
+    if (all.isEmpty() && errors.isNotEmpty()) throw IllegalStateException(errors.joinToString("\n"))
+    all.distinctBy { it.id }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -503,21 +549,11 @@ private fun VovaTenderScreen(openUrl: (String) -> Unit) {
                             scope.launch {
                                 try {
                                     val laws = buildList { if (fz44) add("44-ФЗ"); if (fz223) add("223-ФЗ") }
-                                    val found = searchEis(keyword.trim(), laws, direction)
+                                    val found = searchEis(keyword.trim(), laws, direction, region, selectedStages)
                                     items = found
-                                    status = "Найдено в RSS: ${found.size}. Загружаю подробности карточек ЕИС…"
-                                    val detailed = enrichTenders(found)
-                                    val byRegion = (if (region == "Вся Россия") detailed else detailed.filter {
-                                        it.region.equals(region, ignoreCase = true) ||
-                                            it.address.contains(region, ignoreCase = true) ||
-                                            (it.region.isBlank() && (it.title + " " + it.description).contains(region, true))
-                                    })
-                                    items = if (selectedStages.size == 4) byRegion else byRegion.filter {
-                                        it.stage in selectedStages || it.stage.isBlank()
-                                    }
-                                    val recognizedStages = detailed.count { it.stage.isNotBlank() }
-                                    val unknownStages = items.count { it.stage.isBlank() }
-                                    status = "Найдено в RSS: ${found.size}. Подробные карточки обработаны: ${detailed.size}. Этап определён у ${recognizedStages}; без определённого этапа оставлено в выдаче: ${unknownStages}. Показано: ${items.size}."
+                                    val knownCustomers = found.count { it.customer.isNotBlank() }
+                                    val knownDeadlines = found.count { it.deadline.isNotBlank() }
+                                    status = "ЕИС вернула: \${found.size}. Заказчик указан у \${knownCustomers}, срок подачи — у \${knownDeadlines}. Регион и этапы переданы непосредственно в параметры поиска ЕИС."
                                     if (items.isEmpty()) status += " Попробуй изменить запрос или регион."
                                 } catch (e: Exception) {
                                     error = e.message ?: "Не удалось выполнить поиск"; status = "Поиск не завершён."
