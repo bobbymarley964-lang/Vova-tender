@@ -105,13 +105,17 @@ private fun resolveRegionId(region: String): String {
         val form = fetchEisHtml("https://zakupki.gov.ru/epz/order/extendedsearch/search.html")
         val option = form.select("select[name=regions] option").firstOrNull { it.text().trim().equals(region, true) }
         if (option != null) option.attr("value").trim() else {
-            val input = form.select("input[name^=region_regions_]").firstOrNull { e ->
-                (e.parent()?.text().orEmpty() + " " + e.parent()?.parent()?.text().orEmpty()).contains(region, true)
+            val input = form.select("input[name^=region_regions_]").firstOrNull { element ->
+                val id = element.id()
+                val label = (if (id.isNotBlank()) form.selectFirst("label[for=$id]")?.text().orEmpty() else "") +
+                    " " + element.parent()?.text().orEmpty() + " " + element.parent()?.parent()?.text().orEmpty()
+                label.contains(region, true)
             }
             Regex("region_regions_(\\d+)").find(input?.attr("name").orEmpty())?.groupValues?.getOrNull(1).orEmpty()
         }
     } catch (_: Exception) { "" }
 }
+
 private fun parseSearchResults(doc: Document, law: String, direction: String): List<TenderItem> =
     doc.select("div.search-registry-entry-block, div.registry-entry__form").mapNotNull { card ->
         val numberLink = card.selectFirst(".registry-entry__header-mid__number a, a[href*=regNumber]")
@@ -553,7 +557,7 @@ private fun VovaTenderScreen(openUrl: (String) -> Unit) {
                                     items = found
                                     val knownCustomers = found.count { it.customer.isNotBlank() }
                                     val knownDeadlines = found.count { it.deadline.isNotBlank() }
-                                    status = "ЕИС вернула: \${found.size}. Заказчик указан у \${knownCustomers}, срок подачи — у \${knownDeadlines}. Регион и этапы переданы непосредственно в параметры поиска ЕИС."
+                                    status = "ЕИС вернула: ${found.size}. Заказчик указан у ${knownCustomers}, срок подачи — у ${knownDeadlines}. Регион и этапы переданы непосредственно в параметры поиска ЕИС."
                                     if (items.isEmpty()) status += " Попробуй изменить запрос или регион."
                                 } catch (e: Exception) {
                                     error = e.message ?: "Не удалось выполнить поиск"; status = "Поиск не завершён."
