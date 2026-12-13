@@ -271,7 +271,20 @@ private fun fetchNoticeXml(item: TenderItem): TenderItem {
     return try {
         val code = connection.responseCode
         if (code !in 200..299) item
-        else parseNoticeXml(connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }, item)
+        else {
+            val parsed = parseNoticeXml(connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }, item)
+            val pageText = try {
+                Jsoup.connect(item.link).userAgent("Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/130 Mobile Safari/537.36")
+                    .timeout(9000).get().body().text()
+            } catch (_: Exception) { "" }
+            val stage = when {
+                pageText.contains("Подача заявок", true) -> "Приём заявок"
+                pageText.contains("Работа комиссии", true) -> "Работа комиссии"
+                pageText.contains("Закупка завершена", true) || pageText.contains("Процедура завершена", true) -> "Завершённые"
+                else -> ""
+            }
+            parsed.copy(stage = stage)
+        }
     } catch (_: Exception) {
         item
     } finally {
