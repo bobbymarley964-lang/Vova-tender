@@ -23,9 +23,11 @@ def test_parse_rss_item_with_explicit_law():
     assert records[0].title.startswith("Оказание услуг")
 
 
-def test_unknown_law_is_not_guessed():
+def test_unknown_law_is_preserved_without_guessing():
     xml = """<rss><channel><item>
       <title>Уборка помещений</title><link>https://zakupki.gov.ru/item/1</link>
       <guid>1</guid><description>Услуги клининга</description>
     </item></channel></rss>"""
-    assert _parse_feed(xml) == []
+    records = _parse_feed(xml)
+    assert len(records) == 1
+    assert records[0].law == "UNKNOWN"
