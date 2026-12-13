@@ -195,6 +195,8 @@ private fun parseNoticeXml(xml: String, item: TenderItem): TenderItem {
     parser.setInput(xml.reader())
     var event = parser.eventType
     var tag = ""
+    var inCustomer = false
+    var inOrganizationInfo = false
     var inResponsibleOrg = false
     var inEtp = false
     var inKladr = false
@@ -204,41 +206,45 @@ private fun parseNoticeXml(xml: String, item: TenderItem): TenderItem {
     var published = ""
     var price = ""
     var platform = ""
-    var address = ""
-    var purchaseNumber = ""
     var placeFullName = ""
     var deliveryPlace = ""
+    var purchaseNumber = ""
     while (event != XmlPullParser.END_DOCUMENT) {
         when (event) {
             XmlPullParser.START_TAG -> {
-                tag = parser.name.substringAfter(':')
-                if (tag == "responsibleOrg") inResponsibleOrg = true
-                if (tag == "ETP") inEtp = true
-                if (tag == "kladr") inKladr = true
+                tag = parser.name.substringAfter(':').lowercase()
+                when (tag) {
+                    "customer" -> inCustomer = true
+                    "organizationinfo" -> if (inCustomer) inOrganizationInfo = true
+                    "responsibleorg", "responsibleorganization" -> inResponsibleOrg = true
+                    "etp" -> inEtp = true
+                    "kladr" -> inKladr = true
+                }
             }
             XmlPullParser.TEXT, XmlPullParser.CDSECT -> {
                 val value = parser.text.orEmpty().trim()
-                if (value.isNotBlank()) {
-                    when (tag) {
-                        "fullName" -> {
-                            if (inResponsibleOrg && customer.isBlank()) customer = value
-                            if (inKladr && placeFullName.isBlank()) placeFullName = value
-                        }
-                        "purchaseObjectInfo" -> if (subject.isBlank()) subject = value
-                        "endDate" -> if (deadline.isBlank()) deadline = value
-                        "docPublishDate" -> if (published.isBlank()) published = value
-                        "maxPrice" -> if (price.isBlank()) price = value
-                        "purchaseNumber" -> if (purchaseNumber.isBlank()) purchaseNumber = value
-                        "deliveryPlace" -> if (deliveryPlace.isBlank()) deliveryPlace = value
-                        "name" -> if (inEtp && platform.isBlank()) platform = value
+                if (value.isNotBlank()) when (tag) {
+                    "name", "fullname" -> {
+                        if ((inOrganizationInfo || inResponsibleOrg || inCustomer) && customer.isBlank()) customer = value
+                        if (inEtp && platform.isBlank()) platform = value
+                        if (inKladr && placeFullName.isBlank()) placeFullName = value
                     }
+                    "purchaseobjectinfo" -> if (subject.isBlank()) subject = value
+                    "enddate", "applicationenddate", "deadline" -> if (deadline.isBlank()) deadline = value
+                    "docpublishdate", "publishdate" -> if (published.isBlank()) published = value
+                    "maxprice" -> if (price.isBlank()) price = value
+                    "purchasenumber" -> if (purchaseNumber.isBlank()) purchaseNumber = value
+                    "deliveryplace" -> if (deliveryPlace.isBlank()) deliveryPlace = value
                 }
             }
             XmlPullParser.END_TAG -> {
-                val end = parser.name.substringAfter(':')
-                if (end == "responsibleOrg") inResponsibleOrg = false
-                if (end == "ETP") inEtp = false
-                if (end == "kladr") inKladr = false
+                when (parser.name.substringAfter(':').lowercase()) {
+                    "customer" -> inCustomer = false
+                    "organizationinfo" -> inOrganizationInfo = false
+                    "responsibleorg", "responsibleorganization" -> inResponsibleOrg = false
+                    "etp" -> inEtp = false
+                    "kladr" -> inKladr = false
+                }
                 tag = ""
             }
         }
@@ -248,13 +254,13 @@ private fun parseNoticeXml(xml: String, item: TenderItem): TenderItem {
         Regex("[?&]regNumber=([^&]+)", RegexOption.IGNORE_CASE).find(item.link)?.groupValues?.getOrNull(1).orEmpty()
     }
     return item.copy(
-        customer = customer,
-        subject = subject.ifBlank { item.title },
-        deadline = deadline,
+        customer = customer.ifBlank { item.customer },
+        subject = subject.ifBlank { item.subject.ifBlank { item.title } },
+        deadline = deadline.ifBlank { item.deadline },
         published = published.ifBlank { item.published },
-        price = price,
-        platform = platform,
-        address = listOf(placeFullName, deliveryPlace).filter { it.isNotBlank() }.distinct().joinToString(" — "),
+        price = price.ifBlank { item.price },
+        platform = platform.ifBlank { item.platform },
+        address = listOf(placeFullName, deliveryPlace).filter { it.isNotBlank() }.distinct().joinToString(" — ").ifBlank { item.address },
         procurementNumber = number
     )
 }
@@ -280,6 +286,8 @@ private fun fetchNoticeXml(item: TenderItem): TenderItem {
                 Jsoup.connect(item.link).userAgent("Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/130 Mobile Safari/537.36")
                     .timeout(9000).get().body().text()
             } catch (_: Exception) { "" }
+            val pageDeadline = Regex("(?:Окончание подачи заявок|Окончание срока подачи заявок|Дата и время окончания срока подачи заявок)\\s*[:：]?\\s*(\\d{2}\\.\\d{2}\\.\\d{4}(?:\\s+\\d{2}:\\d{2})?)", RegexOption.IGNORE_CASE)
+                .find(pageText)?.groupValues?.getOrNull(1).orEmpty()
             val stage = when {
                 pageText.contains("Закупка отменена", true) || pageText.contains("Процедура отменена", true) -> "Закупка отменена"
                 pageText.contains("Закупка завершена", true) || pageText.contains("Размещение завершено", true) || pageText.contains("Процедура завершена", true) -> "Закупка завершена"
@@ -287,7 +295,7 @@ private fun fetchNoticeXml(item: TenderItem): TenderItem {
                 pageText.contains("Подача заявок", true) -> "Подача заявок"
                 else -> ""
             }
-            parsed.copy(stage = stage)
+            parsed.copy(stage = stage, deadline = parsed.deadline.ifBlank { pageDeadline })
         }
     } catch (_: Exception) {
         item
@@ -471,7 +479,7 @@ private fun VovaTenderScreen(openUrl: (String) -> Unit) {
                     }
                 }
                 LazyColumn(
-                    modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f).fillMaxWidth(), userScrollEnabled = true, verticalArrangement = Arrangement.spacedBy(10.dp),
                     contentPadding = PaddingValues(bottom = 20.dp)
                 ) {
                     items(items, key = { it.id }) { tender ->
