@@ -21,8 +21,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.jsoup.Jsoup
 import org.xmlpull.v1.XmlPullParser
 import java.net.HttpURLConnection
 import java.net.URL
@@ -38,7 +41,12 @@ private data class TenderItem(
     val published: String,
     val deadline: String,
     val law: String,
-    val direction: String
+    val direction: String,
+    val price: String = "",
+    val platform: String = "",
+    val region: String = "",
+    val address: String = "",
+    val procurementNumber: String = ""
 )
 
 private val eisRegions = listOf(
@@ -179,6 +187,46 @@ private fun readFeed(url: String, law: String, direction: String): List<TenderIt
     } finally {
         connection.disconnect()
     }
+}
+
+private fun enrichTender(item: TenderItem): TenderItem {
+    if (item.link.isBlank() || !item.link.startsWith("https://zakupki.gov.ru/")) return item
+    return try {
+        val doc = Jsoup.connect(item.link)
+            .userAgent("Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/130 Mobile Safari/537.36")
+            .timeout(8000)
+            .followRedirects(true)
+            .get()
+        val text = doc.body().text().replace(Regex("\\s+"), " ").trim()
+        fun after(vararg labels: String): String {
+            for (label in labels) {
+                val idx = text.indexOf(label, ignoreCase = true)
+                if (idx >= 0) {
+                    val raw = text.substring(idx + label.length, minOf(text.length, idx + label.length + 350))
+                        .trim().trim(':', ' ', '—', '-')
+                    val cut = Regex("(?i)\\s+(?:Заказчик|Организатор|Начальная \\(максимальная\\)|Дата и время|Срок подачи|Место поставки|Электронная площадка|Способ закупки|Номер извещения)\\b")
+                        .find(raw)?.range?.first ?: raw.length
+                    val value = raw.substring(0, cut).trim()
+                    if (value.isNotBlank()) return value
+                }
+            }
+            return ""
+        }
+        val customer = after("Заказчик", "Наименование заказчика")
+        val price = after("Начальная (максимальная) цена договора", "Начальная (максимальная) цена контракта", "Начальная цена")
+        val deadline = after("Дата и время окончания срока подачи заявок", "Окончание срока подачи заявок", "Дата окончания срока подачи заявок")
+        val address = after("Место поставки товара, выполнения работы или оказания услуги", "Место поставки", "Место выполнения работ", "Место оказания услуг")
+        val platform = after("Электронная площадка", "Наименование электронной площадки", "Площадка")
+        val number = Regex("\\b\\d{10,25}\\b").find(text)?.value.orEmpty()
+        val region = eisRegions.firstOrNull { text.contains(it, ignoreCase = true) && it != "Вся Россия" }.orEmpty()
+        item.copy(customer = customer.ifBlank { item.customer }, subject = item.title,
+            deadline = deadline.ifBlank { item.deadline }, price = price, platform = platform,
+            region = region, address = address, procurementNumber = number)
+    } catch (_: Exception) { item }
+}
+
+private suspend fun enrichTenders(items: List<TenderItem>): List<TenderItem> = withContext(Dispatchers.IO) {
+    items.take(40).map { item -> async { enrichTender(item) } }.awaitAll() + items.drop(40)
 }
 
 private suspend fun searchEis(keyword: String, laws: List<String>, direction: String): List<TenderItem> =
