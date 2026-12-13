@@ -226,7 +226,7 @@ private fun enrichTender(item: TenderItem): TenderItem {
 }
 
 private suspend fun enrichTenders(items: List<TenderItem>): List<TenderItem> = withContext(Dispatchers.IO) {
-    items.take(40).map { item -> async { enrichTender(item) } }.awaitAll() + items.drop(40)
+    items.take(40).chunked(5).flatMap { batch -> batch.map { item -> async { enrichTender(item) } }.awaitAll() } + items.drop(40)
 }
 
 private suspend fun searchEis(keyword: String, laws: List<String>, direction: String): List<TenderItem> =
