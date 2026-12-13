@@ -46,7 +46,8 @@ class MainActivity : ComponentActivity() {
 
 private fun feedUrl(keyword: String, law: String): String {
     val encoded = URLEncoder.encode(keyword, "UTF-8")
-    return "https://zakupki.gov.ru/epz/order/extendedsearch/rss.html?searchString=$encoded&morphology=on&pageNumber=1&$law=on"
+    val lawParam = if (law == "44-ФЗ") "fz44" else "fz223"
+    return "https://zakupki.gov.ru/epz/order/extendedsearch/rss.html?searchString=$encoded&morphology=on&pageNumber=1&$lawParam=on"
 }
 
 private fun readFeed(url: String, law: String, direction: String): List<TenderItem> {
