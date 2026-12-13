@@ -336,11 +336,15 @@ private fun VovaTenderScreen(openUrl: (String) -> Unit) {
                                 try {
                                     val laws = buildList { if (fz44) add("44-ФЗ"); if (fz223) add("223-ФЗ") }
                                     val found = searchEis(keyword.trim(), laws, direction)
-                                    items = if (region == "Вся Россия") found else found.filter {
-                                        (it.title + " " + it.subject + " " + it.customer + " " + it.description)
-                                            .contains(region, ignoreCase = true)
+                                    items = found
+                                    status = "Найдено в RSS: ${found.size}. Загружаю подробности карточек ЕИС…"
+                                    val detailed = enrichTenders(found)
+                                    items = if (region == "Вся Россия") detailed else detailed.filter {
+                                        it.region.equals(region, ignoreCase = true) ||
+                                            it.address.contains(region, ignoreCase = true) ||
+                                            (it.region.isBlank() && (it.title + " " + it.description).contains(region, true))
                                     }
-                                    status = "Получено записей: ${found.size}. Показано: ${items.size}. Источник: публичный RSS ЕИС. Региональный отбор — по тексту доступных полей."
+                                    status = "Найдено в RSS: ${found.size}. Подробности загружены для ${minOf(found.size, 40)} закупок. Показано: ${items.size}. Источник: публичные карточки ЕИС."
                                     if (items.isEmpty()) status += " Попробуй изменить запрос или регион."
                                 } catch (e: Exception) {
                                     error = e.message ?: "Не удалось выполнить поиск"; status = "Поиск не завершён."
