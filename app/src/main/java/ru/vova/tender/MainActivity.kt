@@ -359,10 +359,13 @@ private fun VovaTenderScreen(openUrl: (String) -> Unit) {
                 })
             }
         ) { padding ->
-            Column(
-                Modifier.fillMaxSize().background(Color(0xFFF5F8FD)).padding(padding).padding(horizontal = 16.dp),
+            LazyColumn(
+                modifier = Modifier.fillMaxSize().background(Color(0xFFF5F8FD)).padding(padding),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                item {
+                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Spacer(Modifier.height(2.dp))
                 Text("Поиск по ЕИС", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -479,11 +482,9 @@ private fun VovaTenderScreen(openUrl: (String) -> Unit) {
                         }
                     }
                 }
-                LazyColumn(
-                    modifier = Modifier.weight(1f).fillMaxWidth(), userScrollEnabled = true, verticalArrangement = Arrangement.spacedBy(10.dp),
-                    contentPadding = PaddingValues(bottom = 20.dp)
-                ) {
-                    items(items, key = { it.id }) { tender ->
+                    }
+                }
+                items(items, key = { it.id }) { tender ->
                         Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) {
                             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -504,7 +505,6 @@ private fun VovaTenderScreen(openUrl: (String) -> Unit) {
                                 if (tender.link.isNotBlank()) TextButton(onClick = { openUrl(tender.link) }) { Text("Открыть закупку в ЕИС") }
                             }
                         }
-                    }
                 }
             }
         }
